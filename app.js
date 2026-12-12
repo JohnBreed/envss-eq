@@ -1,0 +1,406 @@
+/* ENVSS equipment landing app (eq.envss.com.au). Zero-build, no dependencies.
+   SECURITY MODEL: signed-out visitors only ever see the public ENVSS landing card. No equipment query is made, no GPS is requested
+   and no asset details are rendered until a Supabase Auth session for an @envss.com.au Google account exists. */
+(function () {
+  "use strict";
+  var C = window.EQ_CONFIG || {};
+  var APP = document.getElementById("app"), WHO = document.getElementById("who");
+  var AUTH_KEY = "envss-eq-auth-v1", PKCE_KEY = "envss-eq-pkce-v1", TARGET_KEY = "envss-eq-target-v1";
+  var QUEUE_KEY = "envss-eq-queue-v1", JOBS_KEY = "envss-eq-jobs-v1", CACHE_KEY = "envss-eq-cache-v1";
+  var OFFICE_EMAIL = "admin@envss.com.au", OFFICE_PHONE = "(08) 9355 4010", OFFICE_TEL = "tel:+61893554010";
+  var SITE = "https://www.environmentalsiteservices.com.au/";
+
+  /* ---------- public landing: prefix -> ESS service page (NO equipment data) ---------- */
+  var PUB = {
+    DUST: { t: "Environmental & Dust Monitoring", u: SITE + "dust-monitoring/" },
+    NOISE: { t: "Environmental Noise Monitoring", u: SITE + "environmental-noise/environmental-noise-monitoring/" },
+    VIB: { t: "Vibration Monitoring", u: SITE + "vibration-monitoring/" },
+    ENV: { t: "Environmental Monitoring", u: SITE + "environmental-monitoring/" },
+    WX: { t: "Weather & Air Quality Monitoring", u: SITE + "air-quality-monitoring/weather-stations/" },
+    GW: { t: "Groundwater Monitoring", u: SITE + "water-monitoring/groundwater-monitoring/" },
+    AIR: { t: "Occupational Hygiene & Air Sampling", u: SITE + "occupational-hygiene/airborne-contaminants/air-sampling-equipment/" },
+    ONOISE: { t: "Occupational Noise Monitoring", u: SITE + "occupational-noise/noise-monitoring-equipment/" },
+    OH: { t: "Occupational Hygiene", u: SITE + "occupational-hygiene/" },
+    HIRE: { t: "Environmental & Occupational Hygiene Equipment", u: SITE + "environmental-and-occupational-hygiene-equipment-rental/" },
+    ESS: { t: "Environmental Site Services", u: SITE }
+  };
+  var PUB_MAP = {
+    DST: "DUST", NSE: "NOISE", MIC: "NOISE", VIB: "VIB",
+    STN: "ENV", LOG: "ENV", MDM: "ENV", BAT: "ENV", SOL: "ENV", REG: "ENV",
+    SNS: "WX", GWM: "GW", PMP: "AIR", CHG: "AIR", ROT: "AIR", CYC: "AIR",
+    DOS: "ONOISE", SLM: "ONOISE", HYG: "OH", THM: "OH", CAL: "HIRE", GEN: "HIRE",
+    VEH: "ESS", CMP: "ESS", PHN: "ESS"
+  };
+  function publicService(prefix) { return PUB[PUB_MAP[prefix] || "ESS"]; }
+
+  /* ---------- staff action menus (signed-in only) ---------- */
+  var MON = ["mobilisation", "commissioned", "predeploy", "send_cal", "repair", "demob", "howto", "status_check"];
+  var MENU = { PMP: ["send_cal", "repair", "status_check", "fieldapp"], ROT: ["maint_cal", "status_check", "fieldapp"],
+    DST: MON, NSE: MON, VIB: MON,
+    VEH: ["veh_job_departure", "veh_relocate", "veh_needs_service", "veh_fuel"] };
+  var DEFAULT_MENU = ["fault_service", "status_check"];
+  var ACT = {
+    send_cal: { ev: "send_for_calibration", label: "Send for calibration", note: "Note (optional)", photos: [] },
+    repair: { ev: "needs_repair", label: "Needs repair / at service", note: "What is wrong? (optional)", photos: [{ k: "fault", l: "Photo of fault (optional)" }] },
+    status_check: { ev: "status_check", label: "Status check (still here, OK)", note: "Note (optional)", photos: [], quick: true },
+    maint_cal: { ev: "needs_maintenance_or_cal", label: "Needs maintenance / calibration", note: "What is wrong? (optional)", photos: [] },
+    mobilisation: { ev: "mobilisation", label: "Mobilisation (office sign-out / hire start)", job: true, note: "Note (optional)", photos: [] },
+    commissioned: { ev: "commissioned_on_site", label: "Commissioned on site (GPS + photo)", job: true, note: "Note (optional)", photos: [{ k: "site", l: "Photo of unit on site", req: true }] },
+    predeploy: { ev: "predeployment_check", label: "Pre-deployment / cal check", note: "Note (optional)", photos: [] },
+    demob: { ev: "demobilisation", label: "Demobilisation / return to office", job: true, note: "Note (optional)", photos: [] },
+    howto: { ev: null, label: "How-to guide", link: "howto" },
+    fieldapp: { ev: null, label: "Open in Field App", link: "fieldapp" },
+    veh_job_departure: { ev: "veh_job_departure", label: "Going to a job", job: true, jobReq: true, photos: [] },
+    veh_relocate: { ev: "veh_relocate", label: "Relocating vehicle", note: "Where to? (optional)", photos: [] },
+    veh_needs_service: { ev: "veh_needs_service", label: "Needs service", note: "What is wrong? (optional)", photos: [{ k: "issue", l: "Photo (optional)" }] },
+    veh_fuel: { ev: "veh_fuel", label: "Putting fuel in", photos: [{ k: "odometer", l: "1. Photo of dashboard odometer", req: true }, { k: "receipt", l: "2. Photo of fuel receipt", req: true }] },
+    fault_service: { ev: "fault_service", label: "Log fault / service", note: "What is wrong? (optional)", photos: [{ k: "fault", l: "Photo (optional)" }] }
+  };
+
+  /* ---------- helpers ---------- */
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+  function lsGet(k, d) { try { var v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
+  function lsDel(k) { try { localStorage.removeItem(k); } catch (e) {} }
+  function uuid() {
+    if (crypto.randomUUID) return crypto.randomUUID();
+    var b = crypto.getRandomValues(new Uint8Array(16)); b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
+    var h = Array.prototype.map.call(b, function (x) { return ("0" + x.toString(16)).slice(-2); }).join("");
+    return h.slice(0, 8) + "-" + h.slice(8, 12) + "-" + h.slice(12, 16) + "-" + h.slice(16, 20) + "-" + h.slice(20);
+  }
+  function awst(iso) { try { return new Date(iso).toLocaleString("en-AU", { timeZone: "Australia/Perth", day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }) + " AWST"; } catch (e) { return iso || ""; } }
+  function dateAu(d) { try { return new Date(d + "T00:00:00").toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" }); } catch (e) { return d; } }
+  function b64url(bytes) { var s = ""; bytes.forEach(function (b) { s += String.fromCharCode(b); }); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); }
+
+  /* ---------- asset code parsing ---------- */
+  var CODE_RE = /ENVSS-([A-Z]{3})-([A-Z0-9][A-Z0-9-]*)/i;
+  function parseCode(raw) {
+    var s = String(raw || ""); try { s = decodeURIComponent(s); } catch (e) {}
+    var m = s.match(CODE_RE); if (!m) return null;
+    var prefix = m[1].toUpperCase(), serial = m[2].toUpperCase();
+    return { code: "ENVSS-" + prefix + "-" + serial, prefix: prefix, serial: serial };
+  }
+
+  /* ---------- auth (Supabase Google OAuth, PKCE; session persisted in localStorage) ---------- */
+  function sbHeaders(extra, token) {
+    var h = { apikey: C.supabaseAnonKey, Authorization: "Bearer " + (token || C.supabaseAnonKey) };
+    for (var k in extra) h[k] = extra[k]; return h;
+  }
+  function staffEmail(e) { return /@envss\.com\.au$/i.test(String(e || "")); }
+  function getSession() { return lsGet(AUTH_KEY, null); }
+  function validSession(s) { return !!(s && s.access_token && s.refresh_token && s.user && staffEmail(s.user.email)); }
+  function userFrom(u) { var m = (u && u.user_metadata) || {}; return { id: u.id, email: String(u.email || m.email || "").toLowerCase(), name: m.full_name || m.name || "" }; }
+  function acceptSession(j) {
+    var u = j.user || (getSession() || {}).user; if (!u) throw new Error("no user in session");
+    var user = u.id && u.email !== undefined && !u.user_metadata ? u : userFrom(u);
+    if (!staffEmail(user.email)) { lsDel(AUTH_KEY); var err = new Error("not-staff"); err.notStaff = true; throw err; }
+    var now = Math.floor(Date.now() / 1000);
+    var s = { access_token: j.access_token, refresh_token: j.refresh_token, expires_at: Number(j.expires_at) || (now + (Number(j.expires_in) || 3600)), user: user };
+    lsSet(AUTH_KEY, s); return s;
+  }
+  var refreshing = null;
+  function refresh() {
+    if (refreshing) return refreshing;
+    var s = getSession(); if (!s || !s.refresh_token) return Promise.reject(new Error("no session"));
+    refreshing = fetch(C.supabaseUrl + "/auth/v1/token?grant_type=refresh_token", { method: "POST", headers: sbHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ refresh_token: s.refresh_token }) })
+      .then(function (r) { return r.json().then(function (j) { if (!r.ok || !j.access_token) { var e = new Error(j.error_description || j.msg || ("refresh " + r.status)); e.status = r.status; throw e; } return acceptSession({ access_token: j.access_token, refresh_token: j.refresh_token, expires_at: j.expires_at, expires_in: j.expires_in, user: s.user }); }); })
+      .then(function (x) { refreshing = null; return x; }, function (e) { refreshing = null; if (e.status === 400 || e.status === 401) lsDel(AUTH_KEY); throw e; });
+    return refreshing;
+  }
+  function token() {
+    var s = getSession(); if (!validSession(s)) return Promise.reject(new Error("signed out"));
+    if (s.expires_at * 1000 > Date.now() + 60000) return Promise.resolve(s.access_token);
+    if (!navigator.onLine) return Promise.resolve(s.access_token);
+    return refresh().then(function (x) { return x.access_token; });
+  }
+  function startSignIn() {
+    var t = currentTarget(); if (t) lsSet(TARGET_KEY, { code: t.code, at: Date.now() });
+    var verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
+    crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)).then(function (d) {
+      lsSet(PKCE_KEY, { verifier: verifier, at: Date.now() });
+      var q = new URLSearchParams({ provider: "google", redirect_to: location.origin + "/", code_challenge: b64url(new Uint8Array(d)), code_challenge_method: "s256", hd: C.allowedDomain || "envss.com.au", prompt: "select_account" });
+      location.assign(C.supabaseUrl + "/auth/v1/authorize?" + q.toString());
+    });
+  }
+  function signOut() {
+    var s = getSession();
+    if (s && s.access_token) fetch(C.supabaseUrl + "/auth/v1/logout?scope=local", { method: "POST", headers: sbHeaders({}, s.access_token) }).catch(function () {});
+    lsDel(AUTH_KEY); lsDel(CACHE_KEY); stopGps(); boot();
+  }
+  /* returns a promise: handles ?code=<pkce> (not an ENVSS asset code) or #access_token implicit return */
+  function handleAuthReturn() {
+    var q = new URLSearchParams(location.search), code = q.get("code");
+    var hash = new URLSearchParams(location.hash.replace(/^#/, ""));
+    var errDesc = q.get("error_description") || hash.get("error_description");
+    if (errDesc) { cleanUrl(); return Promise.resolve({ error: errDesc }); }
+    var step;
+    if (code && !CODE_RE.test(code)) {
+      var pk = lsGet(PKCE_KEY, null); lsDel(PKCE_KEY);
+      if (!pk || !pk.verifier) { cleanUrl(); return Promise.resolve({ error: "That sign-in was started in a different browser or tab. Please try again." }); }
+      step = fetch(C.supabaseUrl + "/auth/v1/token?grant_type=pkce", { method: "POST", headers: sbHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ auth_code: code, code_verifier: pk.verifier }) })
+        .then(function (r) { return r.json().then(function (j) { if (!r.ok || !j.access_token) throw new Error(j.error_description || j.msg || ("token " + r.status)); return j; }); });
+    } else if (hash.get("access_token") && hash.get("refresh_token")) {
+      step = fetch(C.supabaseUrl + "/auth/v1/user", { headers: sbHeaders({}, hash.get("access_token")) }).then(function (r) { return r.json().then(function (u) { if (!r.ok) throw new Error("user " + r.status); return { access_token: hash.get("access_token"), refresh_token: hash.get("refresh_token"), expires_at: hash.get("expires_at"), expires_in: hash.get("expires_in"), user: u }; }); });
+    } else return Promise.resolve(null);
+    return step.then(function (j) { acceptSession(j); return { ok: true }; }, function (e) {
+      if (e && e.notStaff) return { error: "That Google account is not an @envss.com.au account. Please sign in with your ENVSS account." };
+      return { error: "Sign-in failed: " + (e && e.message || e) };
+    }).then(function (res) { cleanUrl(); return res; });
+  }
+  function cleanUrl() { try { history.replaceState(null, "", location.pathname); } catch (e) {} }
+
+  /* ---------- routing ---------- */
+  var urlTarget = null;
+  function currentTarget() { return urlTarget; }
+  function targetFromUrl() {
+    var q = new URLSearchParams(location.search);
+    return parseCode(q.get("a")) || (CODE_RE.test(q.get("code") || "") ? parseCode(q.get("code")) : null) || parseCode(location.pathname.replace(/^\/+|\/+$/g, ""));
+  }
+  function go(raw) {
+    var t = parseCode(raw); if (!t) return false;
+    urlTarget = t; try { history.pushState(null, "", "/" + t.code); } catch (e) {} renderStaff(); return true;
+  }
+
+  /* ---------- PUBLIC VIEW: no equipment data, no Supabase equipment queries ---------- */
+  function renderPublic(note, hasTarget) {
+    stopGps(); WHO.textContent = "";
+    var svc = publicService(urlTarget ? urlTarget.prefix : "");
+    var h = "";
+    if (note) h += '<div class="msg m-warn">' + esc(note) + "</div>";
+    h += '<div class="card"><h2 style="margin:0 0 6px">Environmental Site Services (ENVSS)</h2>' +
+      '<p style="margin:0 0 10px;color:#5b6b78">Environmental and occupational hygiene monitoring, based in Perth, Western Australia. Dust, noise, vibration, air quality, groundwater and airborne contaminant monitoring and sampling.</p>';
+    if (hasTarget) h += '<div class="msg m-info">This tag is on ENVSS equipment. If you have found it, or have a question about equipment on site, please contact our office.</div>';
+    h += '<a class="btn" href="' + esc(svc.u) + '" rel="noopener">Learn about ' + esc(svc.t) + "</a>";
+    if (svc.u !== SITE) h += '<a class="btn sec" href="' + SITE + '" rel="noopener">Environmental Site Services website</a>';
+    h += "</div>";
+    h += '<div class="card"><b>ENVSS office</b>' +
+      '<div class="row"><span>Email</span><span><a href="mailto:' + OFFICE_EMAIL + '">' + OFFICE_EMAIL + "</a></span></div>" +
+      '<div class="row"><span>Phone</span><span><a href="' + OFFICE_TEL + '">' + OFFICE_PHONE + "</a></span></div></div>";
+    h += '<div class="card" style="background:transparent;border:0;padding:0"><button class="sec" id="signin">Staff sign in with Google (@envss.com.au)</button></div>';
+    APP.innerHTML = h;
+    document.getElementById("signin").onclick = startSignIn;
+  }
+
+  /* ---------- GPS (staff view only) ---------- */
+  var gps = { status: "pending", lat: null, lng: null, acc: null, ts: null }, gpsWatch = null;
+  function startGps() {
+    if (gpsWatch !== null) return;
+    if (!navigator.geolocation) { gps.status = "unavailable"; return; }
+    gpsWatch = navigator.geolocation.watchPosition(function (p) {
+      gps = { status: "ok", lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy, ts: new Date(p.timestamp).toISOString() }; paintGps();
+    }, function (e) {
+      if (gps.status !== "ok") gps.status = e.code === 1 ? "denied" : e.code === 3 ? "timeout" : "unavailable"; paintGps();
+    }, { enableHighAccuracy: true, maximumAge: 15000, timeout: 20000 });
+  }
+  function stopGps() { if (gpsWatch !== null && navigator.geolocation) navigator.geolocation.clearWatch(gpsWatch); gpsWatch = null; gps = { status: "pending", lat: null, lng: null, acc: null, ts: null }; }
+  function paintGps() {
+    var el = document.getElementById("gps"); if (!el) return;
+    el.textContent = gps.status === "ok" ? "GPS ready (±" + Math.round(gps.acc) + " m)" : gps.status === "pending" ? "Getting GPS…" : "GPS " + gps.status + " (the scan will still be saved, without a location)";
+  }
+  function gpsNow() {
+    return new Promise(function (res) {
+      if (gps.status !== "pending") return res();
+      var n = 0, t = setInterval(function () { n++; if (gps.status !== "pending" || n >= 8) { clearInterval(t); if (gps.status === "pending") gps.status = "timeout"; res(); } }, 250);
+    });
+  }
+
+  /* ---------- STAFF VIEW ---------- */
+  var cur = { target: null, asset: null, pump: null, last: null, regMissing: false, offline: false, open: null, photos: {}, busy: false };
+  function api(path, opt, retried) {
+    return token().then(function (tk) {
+      opt = opt || {}; opt.headers = sbHeaders(opt.headers || {}, tk);
+      return fetch(C.supabaseUrl + path, opt);
+    }).then(function (r) {
+      if (r.status === 401 && !retried && navigator.onLine) { return refresh().then(function () { return api(path, opt, true); }); }
+      return r;
+    });
+  }
+  function getRows(path) {
+    return api(path).then(function (r) {
+      if (r.status === 404 || r.status === 400) return r.json().catch(function () { return {}; }).then(function (j) { var e = new Error(j.message || "missing"); e.missing = true; e.code = j.code; throw e; });
+      if (r.status === 401 || r.status === 403) { var e = new Error("auth " + r.status); e.auth = true; throw e; }
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    });
+  }
+  function loadAsset(t) {
+    var c = lsGet(CACHE_KEY, {}), out = { asset: null, pump: null, last: null, regMissing: false, offline: false };
+    var jobs = [];
+    jobs.push(getRows("/rest/v1/equipment_assets?asset_code=eq." + encodeURIComponent(t.code) + "&select=*&limit=1").then(function (r) { out.asset = r[0] || null; }, function (e) { if (e.missing) out.regMissing = true; else throw e; }));
+    jobs.push(getRows("/rest/v1/v_equipment_last_seen?asset_code=eq." + encodeURIComponent(t.code) + "&select=*&limit=1").then(function (r) { out.last = r[0] || null; }, function (e) { if (!e.missing) throw e; }));
+    return Promise.all(jobs).then(function () {
+      if (t.prefix !== "PMP") return;
+      var q = out.asset && out.asset.podio_item_id ? "podio_item_id=eq." + out.asset.podio_item_id : "serial=eq." + encodeURIComponent(t.serial);
+      return getRows("/rest/v1/v_field_pumps?" + q + "&select=*&limit=1").then(function (r) { out.pump = r[0] || null; }, function (e) { if (!e.missing) throw e; });
+    }).then(function () { c[t.code] = { at: Date.now(), d: out }; lsSet(CACHE_KEY, c); return out; }, function (e) {
+      if (e.auth) throw e;
+      if (c[t.code]) { var o = c[t.code].d; o.offline = true; o.cachedAt = c[t.code].at; return o; }
+      out.offline = true; out.error = String(e.message || e); return out;
+    });
+  }
+  function jobChips() { return (lsGet(JOBS_KEY, []) || []).slice(0, 8); }
+  function rememberJob(j) { if (!j) return; var a = jobChips().filter(function (x) { return x !== j; }); a.unshift(j); lsSet(JOBS_KEY, a.slice(0, 8)); }
+  function calBadge(d) {
+    if (!d) return "";
+    var days = Math.floor((new Date(d + "T00:00:00") - new Date()) / 864e5);
+    var cls = days < 0 ? "b-bad" : days <= 30 ? "b-warn" : "b-ok";
+    return ' <span class="badge ' + cls + '">' + (days < 0 ? "OVERDUE " + (-days) + " d" : days + " d left") + "</span>";
+  }
+  function row(k, v) { return v === null || v === undefined || v === "" ? "" : '<div class="row"><span>' + esc(k) + "</span><span>" + v + "</span></div>"; }
+  function menuFor(t) { return MENU[t.prefix] || DEFAULT_MENU; }
+
+  function renderStaff(msg) {
+    var s = getSession(); WHO.innerHTML = esc(s.user.name || s.user.email) + ' · <a href="#" id="so" style="color:#fff">sign out</a>';
+    document.getElementById("so").onclick = function (e) { e.preventDefault(); signOut(); };
+    startGps(); flushQueue();
+    var t = urlTarget;
+    if (!t) return renderStaffHome(msg);
+    cur = { target: t, asset: null, pump: null, last: null, regMissing: false, offline: false, open: null, photos: {}, busy: false };
+    APP.innerHTML = '<div class="card">Loading ' + esc(t.code) + "…</div>";
+    loadAsset(t).then(function (o) { for (var k in o) cur[k] = o[k]; paintStaff(msg); }, function (e) {
+      if (e.auth) { lsDel(AUTH_KEY); lsDel(CACHE_KEY); renderPublic("Your session has ended. Please sign in again.", true); } else paintStaff(msg);
+    });
+  }
+  function paintStaff(msg) {
+    var t = cur.target, a = cur.asset, p = cur.pump, l = cur.last, h = "";
+    if (msg) h += '<div class="msg m-ok">' + esc(msg) + "</div>";
+    if (cur.offline) h += '<div class="msg m-warn">Offline or unreachable' + (cur.cachedAt ? " — showing details saved on this phone from " + esc(awst(cur.cachedAt)) : "") + ". Scans are saved and will sync when you are back online.</div>";
+    if (cur.regMissing) h += '<div class="msg m-warn">The equipment register is not set up yet (database migration pending). Scans can still be logged.</div>';
+    h += '<div class="card"><div class="code">' + esc(t.code) + "</div>";
+    if (a) {
+      h += row("Item", esc(a.item_name)) + row("Type", esc(a.category)) + row("Serial", esc(a.serial || t.serial)) + row("Owner", esc(a.owner));
+      var lc = a.lifecycle_status; if (lc) h += row("Lifecycle", '<span class="badge ' + (lc === "Active" ? "b-ok" : "b-bad") + '">' + esc(lc) + "</span>" + (a.lifecycle_detail && lc !== "Active" ? " " + esc(a.lifecycle_detail) : ""));
+      h += row("Podio status", esc(a.podio_status));
+    } else if (!cur.regMissing && !cur.offline) h += '<div class="msg m-warn" style="margin-top:8px">This code is not in the equipment register yet. Scans are still logged against the code.</div>';
+    else h += row("Serial / ID", esc(t.serial));
+    if (p) h += row("Make / model", esc([p.make, p.model].filter(Boolean).join(" "))) + row("Calibration", esc(p.status)) + row("Cal due", p.calibration_due ? esc(dateAu(p.calibration_due)) + calBadge(p.calibration_due) : "") + row("Condition", esc(p.condition));
+    h += "</div>";
+    h += '<div class="card"><b>Last seen</b>' + (l ? row("When", esc(awst(l.scanned_at))) + row("Who", esc(l.scanned_by_name || l.scanned_by_email)) + row("Action", esc(String(l.event_type).replace(/_/g, " "))) + (l.lat != null ? row("Where", '<a href="https://maps.google.com/?q=' + l.lat + "," + l.lng + '" target="_blank" rel="noopener">map</a>') : "") + row("Job", esc(l.job_number)) : '<div style="color:#5b6b78">No scans recorded yet.</div>') + "</div>";
+    h += '<div class="gps" id="gps" style="margin:0 0 10px"></div><div id="panel"></div><div class="grid" id="menu">';
+    menuFor(t).forEach(function (id) { h += '<button data-act="' + id + '">' + esc(ACT[id].label) + "</button>"; });
+    h += '<button class="sec" data-home="1">Scan another item</button></div>';
+    var q = lsGet(QUEUE_KEY, []); if (q.length) h += '<div class="msg m-info">' + q.length + " scan(s) waiting to sync.</div>";
+    APP.innerHTML = h; paintGps(); bindMenu();
+  }
+  function bindMenu() {
+    APP.querySelectorAll("[data-act]").forEach(function (b) { b.onclick = function () { openAction(b.getAttribute("data-act")); }; });
+    APP.querySelectorAll("[data-home]").forEach(function (b) { b.onclick = function () { urlTarget = null; try { history.pushState(null, "", "/"); } catch (e) {} renderStaff(); }; });
+  }
+  function fieldAppUrl() { var a = cur.asset, t = cur.target; return (C.fieldAppUrl || "https://field.envss.com.au/field.html") + "#scan=" + encodeURIComponent((a && a.serial) || t.serial); }
+  function openAction(id) {
+    var d = ACT[id];
+    if (d.link === "fieldapp") { location.href = fieldAppUrl(); return; }
+    if (d.link === "howto") { var u = (C.howToUrls || {})[cur.target.prefix]; if (u) location.href = u; else document.getElementById("panel").innerHTML = '<div class="msg m-info">No how-to guide is linked for this equipment type yet.</div>'; return; }
+    cur.open = id; cur.photos = {};
+    var h = '<div class="card"><b>' + esc(d.label) + "</b><br>";
+    if (d.job) { h += '<label>Job number' + (d.jobReq ? "" : " (optional)") + '</label><input type="text" id="job" autocomplete="off" inputmode="text">';
+      var jc = jobChips(); if (jc.length) { h += '<div class="chips">'; jc.forEach(function (j) { h += '<button type="button" class="sec" data-chip="' + esc(j) + '">' + esc(j) + "</button>"; }); h += "</div>"; } }
+    (d.photos || []).forEach(function (p) { h += '<label>' + esc(p.l) + '</label><input type="file" accept="image/*" capture="environment" data-photo="' + p.k + '" style="display:block;margin:4px 0 10px"><div class="thumbs" id="th-' + p.k + '"></div>'; });
+    if (d.note) h += '<label>' + esc(d.note) + '</label><textarea id="note" rows="2"></textarea>';
+    h += '<button id="save">Save</button><button class="sec" id="cancel">Cancel</button></div>';
+    var panel = document.getElementById("panel"); panel.innerHTML = h; panel.scrollIntoView({ behavior: "smooth" });
+    panel.querySelectorAll("[data-chip]").forEach(function (b) { b.onclick = function () { document.getElementById("job").value = b.getAttribute("data-chip"); }; });
+    panel.querySelectorAll("[data-photo]").forEach(function (inp) { inp.onchange = function () { var k = inp.getAttribute("data-photo"); if (inp.files[0]) shrink(inp.files[0], function (du) { cur.photos[k] = du; var th = document.getElementById("th-" + k); if (th) th.innerHTML = '<img alt="" src="' + du + '">'; }); }; });
+    document.getElementById("cancel").onclick = function () { panel.innerHTML = ""; cur.open = null; };
+    document.getElementById("save").onclick = function () { saveAction(id); };
+  }
+  function shrink(file, cb) {
+    var img = new Image(), url = URL.createObjectURL(file);
+    img.onload = function () { var s = Math.min(1, 1280 / Math.max(img.width, img.height)), c = document.createElement("canvas"); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s); c.getContext("2d").drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url); cb(c.toDataURL("image/jpeg", 0.65)); };
+    img.onerror = function () { URL.revokeObjectURL(url); alert("Could not read that photo."); };
+    img.src = url;
+  }
+  function saveAction(id) {
+    var d = ACT[id], s = getSession();
+    if (cur.busy) return;
+    var jobEl = document.getElementById("job"), job = jobEl ? jobEl.value.trim() : "", noteEl = document.getElementById("note"), note = noteEl ? noteEl.value.trim() : "";
+    if (d.jobReq && !job) { alert("Please enter or pick a job number."); return; }
+    for (var i = 0; i < (d.photos || []).length; i++) { var p = d.photos[i]; if (p.req && !cur.photos[p.k]) { alert("Photo needed: " + p.l.replace(/^\d\.\s*/, "")); return; } }
+    cur.busy = true; document.getElementById("save").disabled = true;
+    gpsNow().then(function () {
+      var ev = { client_id: uuid(), asset_code: cur.target.code, asset_prefix: cur.target.prefix, serial: (cur.asset && cur.asset.serial) || cur.target.serial,
+        event_type: d.ev, scanned_at: new Date().toISOString(), scanned_by_user_id: s.user.id, scanned_by_name: s.user.name || null, scanned_by_email: s.user.email,
+        gps_status: gps.status, lat: gps.status === "ok" ? gps.lat : null, lng: gps.status === "ok" ? gps.lng : null, gps_accuracy_m: gps.status === "ok" ? gps.acc : null, gps_fix_at: gps.status === "ok" ? gps.ts : null,
+        job_number: job || null, note: note || null, source: "eq_landing", photo_urls: [], payload: { ua: navigator.userAgent, tz_offset_min: new Date().getTimezoneOffset(), app: "envss-eq/1", registry_hit: !!cur.asset } };
+      var q = lsGet(QUEUE_KEY, []); q.push({ ev: ev, photos: cur.photos }); 
+      if (!lsSet(QUEUE_KEY, q)) { q.pop(); throw new Error("Phone storage full: could not save the scan. Remove photos or sync first."); }
+      rememberJob(job); return flushQueue();
+    }).then(function () {
+      cur.busy = false; var left = lsGet(QUEUE_KEY, []).length;
+      var m = left ? "Saved on this phone. It will sync when you have signal." : "Saved. " + d.label + " recorded for " + cur.target.code + ".";
+      loadAsset(cur.target).then(function (o) { for (var k in o) cur[k] = o[k]; paintStaff(m); }, function () { paintStaff(m); });
+    }, function (e) { cur.busy = false; var b = document.getElementById("save"); if (b) b.disabled = false; alert(e.message || e); });
+  }
+  var flushing = false;
+  function dataToBlob(du) { var p = du.split(","), bin = atob(p[1]), a = new Uint8Array(bin.length); for (var i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i); return new Blob([a], { type: "image/jpeg" }); }
+  function flushQueue() {
+    if (flushing || !navigator.onLine) return Promise.resolve();
+    var s = getSession(); if (!validSession(s)) return Promise.resolve();
+    flushing = true;
+    function next() {
+      var q = lsGet(QUEUE_KEY, []); if (!q.length) return Promise.resolve();
+      var it = q[0], keys = Object.keys(it.photos || {}), done = it.ev.photo_urls || [];
+      return keys.slice(done.length).reduce(function (pr, k, i) {
+        return pr.then(function () {
+          var path = it.ev.scanned_by_user_id + "/" + it.ev.asset_code + "/" + it.ev.client_id + "-" + k + ".jpg";
+          return api("/storage/v1/object/" + C.photoBucket + "/" + path, { method: "POST", headers: { "Content-Type": "image/jpeg", "x-upsert": "true" }, body: dataToBlob(it.photos[k]) }).then(function (r) {
+            if (!r.ok) throw new Error("photo upload " + r.status); done.push(C.photoBucket + "/" + path); it.ev.photo_urls = done; lsSet(QUEUE_KEY, q);
+          });
+        });
+      }, Promise.resolve()).then(function () {
+        return api("/rest/v1/equipment_scan_events", { method: "POST", headers: { "Content-Type": "application/json", Prefer: "return=minimal" }, body: JSON.stringify(it.ev) });
+      }).then(function (r) {
+        if (r.ok || r.status === 409) { var q2 = lsGet(QUEUE_KEY, []); q2.shift(); lsSet(QUEUE_KEY, q2); return next(); }
+        return r.text().then(function (tx) { throw new Error("save " + r.status + " " + tx.slice(0, 160)); });
+      });
+    }
+    return next().catch(function (e) { try { console.warn("envss-eq sync paused:", e.message); } catch (x) {} }).then(function () { flushing = false; });
+  }
+  window.addEventListener("online", function () { flushQueue(); });
+
+  /* ---------- staff home: manual lookup + QR scanner ---------- */
+  function renderStaffHome(msg) {
+    var h = msg ? '<div class="msg m-ok">' + esc(msg) + "</div>" : "";
+    h += '<div class="card"><b>Look up equipment</b><label>Asset code (e.g. ENVSS-PMP-84274)</label><input type="text" id="manual" autocapitalize="characters" autocomplete="off" placeholder="ENVSS-XXX-12345"><button id="lookup">Open</button></div>';
+    h += '<div class="card"><b>Scan a QR label</b><div id="scanbox"></div><button id="scanbtn" class="sec">Start camera scanner</button></div>';
+    var q = lsGet(QUEUE_KEY, []); if (q.length) h += '<div class="msg m-info">' + q.length + " scan(s) waiting to sync.</div>";
+    h += '<div class="gps" id="gps"></div>';
+    APP.innerHTML = h; paintGps();
+    function doLookup() { var v = document.getElementById("manual").value; if (!go(v)) alert("That does not look like an ENVSS asset code (ENVSS-XXX-…)."); }
+    document.getElementById("lookup").onclick = doLookup;
+    document.getElementById("manual").onkeydown = function (e) { if (e.key === "Enter") doLookup(); };
+    document.getElementById("scanbtn").onclick = startScanner;
+  }
+  var stream = null;
+  function startScanner() {
+    var box = document.getElementById("scanbox");
+    if (!("BarcodeDetector" in window) || !navigator.mediaDevices) { box.innerHTML = '<div class="msg m-warn">This browser cannot scan QR codes in the page. Use the phone camera app on the label, or type the code above.</div>'; return; }
+    var det = new BarcodeDetector({ formats: ["qr_code"] });
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } }).then(function (st) {
+      stream = st; box.innerHTML = '<video id="vid" playsinline muted></video>'; var v = document.getElementById("vid"); v.srcObject = st; v.play();
+      (function tick() {
+        if (!stream) return;
+        det.detect(v).then(function (r) { if (r.length && go(r[0].rawValue)) { stopScanner(); return; } setTimeout(tick, 250); }, function () { setTimeout(tick, 400); });
+      })();
+    }, function () { box.innerHTML = '<div class="msg m-warn">Camera permission was not given.</div>'; });
+  }
+  function stopScanner() { if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; } }
+
+  /* ---------- boot ---------- */
+  function boot(authNote) {
+    stopScanner();
+    var t = targetFromUrl(); urlTarget = t;
+    var s = getSession();
+    if (validSession(s)) {
+      if (!t) { var st = lsGet(TARGET_KEY, null); lsDel(TARGET_KEY); if (st && Date.now() - st.at < 15 * 60000) { urlTarget = parseCode(st.code); } }
+      else lsDel(TARGET_KEY);
+      if (urlTarget) { try { history.replaceState(null, "", "/" + urlTarget.code); } catch (e) {} }
+      return renderStaff(authNote);
+    }
+    if (s) lsDel(AUTH_KEY);
+    if (t) { try { history.replaceState(null, "", "/" + t.code); } catch (e) {} }
+    renderPublic(authNote, !!t);
+  }
+  window.addEventListener("popstate", function () { boot(); });
+  handleAuthReturn().then(function (res) { boot(res && res.error ? res.error : null); }, function () { boot(); });
+})();

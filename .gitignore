@@ -1,0 +1,5 @@
+seed_equipment_assets.sql
+supabase_migration.sql
+test_local.py
+shot-*.png
+__pycache__/

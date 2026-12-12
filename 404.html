@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ENVSS Equipment</title>
+<meta name="robots" content="noindex">
+<script>
+/* GitHub Pages serves this file for clean paths such as /ENVSS-PMP-84274. Hand the code to the app at "/" as ?a=CODE;
+   the app then restores the clean /CODE URL with history.replaceState. */
+(function () {
+  var p = decodeURIComponent(location.pathname.replace(/^\/+|\/+$/g, ""));
+  var m = p.match(/^(ENVSS-[A-Za-z]{3}-[A-Za-z0-9][A-Za-z0-9-]*)$/i);
+  var q = new URLSearchParams(location.search);
+  if (m) q.set("a", m[1].toUpperCase());
+  location.replace("/" + (q.toString() ? "?" + q.toString() : "") + location.hash);
+})();
+</script></head>
+<body style="font-family:system-ui;padding:24px"><p>Opening equipment page… <a href="/">Tap here if nothing happens.</a></p></body></html>
