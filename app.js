@@ -197,15 +197,30 @@
     var el = document.getElementById("gps"); if (!el) return;
     el.textContent = gps.status === "ok" ? "GPS ready (±" + Math.round(gps.acc) + " m)" : gps.status === "pending" ? "Getting GPS…" : "GPS " + gps.status + " (the scan will still be saved, without a location)";
   }
-  function gpsNow() {
+  /* waits up to ms for a GPS answer; never changes gps.status itself (the watch keeps running and can still deliver a fix later) */
+  function gpsNow(ms) {
     return new Promise(function (res) {
       if (gps.status !== "pending") return res();
-      var n = 0, t = setInterval(function () { n++; if (gps.status !== "pending" || n >= 8) { clearInterval(t); if (gps.status === "pending") gps.status = "timeout"; res(); } }, 250);
+      var n = 0, lim = Math.ceil((ms || 5000) / 250), t = setInterval(function () { n++; if (gps.status !== "pending" || n >= lim) { clearInterval(t); res(); } }, 250);
     });
   }
+  function gpsFields(st) { var ok = gps.status === "ok"; return { gps_status: st || gps.status, lat: ok ? gps.lat : null, lng: ok ? gps.lng : null, gps_accuracy_m: ok ? gps.acc : null, gps_fix_at: ok ? gps.ts : null }; }
 
   /* ---------- STAFF VIEW ---------- */
-  var cur = { target: null, asset: null, pump: null, last: null, regMissing: false, offline: false, open: null, photos: {}, busy: false };
+  var cur = { target: null, asset: null, pump: null, last: null, hist: [], info: null, regMissing: false, offline: false, open: null, photos: {}, busy: false };
+  var HIST_COLS = "event_type,scanned_at,scanned_by_name,scanned_by_email,gps_status,lat,lng,gps_accuracy_m,job_number,note";
+  function histPath(code) { return "/rest/v1/equipment_scan_events?asset_code=eq." + encodeURIComponent(code) + "&select=" + HIST_COLS + "&order=scanned_at.desc,id.desc&limit=10"; }
+  /* "What it's used for": first row whose item_match regex fits the item name (lowest sort_order), else the category default */
+  function pickInfo(rows, asset) {
+    var name = (asset && asset.item_name) || "", def = null;
+    rows = (rows || []).filter(function (r) { return r && r.used_for; });
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (!r.item_match) { if (!def) def = r; continue; }
+      try { if (new RegExp(r.item_match, "i").test(name)) return r; } catch (e) {}
+    }
+    return def;
+  }
   function api(path, opt, retried) {
     return token().then(function (tk) {
       opt = opt || {}; opt.headers = sbHeaders(opt.headers || {}, tk);
@@ -224,11 +239,14 @@
     });
   }
   function loadAsset(t) {
-    var c = lsGet(CACHE_KEY, {}), out = { asset: null, pump: null, last: null, regMissing: false, offline: false };
+    var c = lsGet(CACHE_KEY, {}), out = { asset: null, pump: null, last: null, hist: [], info: null, regMissing: false, offline: false };
     var jobs = [];
     jobs.push(getRows("/rest/v1/equipment_assets?asset_code=eq." + encodeURIComponent(t.code) + "&select=*&limit=1").then(function (r) { out.asset = r[0] || null; }, function (e) { if (e.missing) out.regMissing = true; else throw e; }));
-    jobs.push(getRows("/rest/v1/v_equipment_last_seen?asset_code=eq." + encodeURIComponent(t.code) + "&select=*&limit=1").then(function (r) { out.last = r[0] || null; }, function (e) { if (!e.missing) throw e; }));
+    jobs.push(getRows(histPath(t.code)).then(function (r) { out.hist = r || []; out.last = out.hist[0] || null; }, function (e) { if (!e.missing) throw e; }));
     return Promise.all(jobs).then(function () {
+      var cat = (out.asset && out.asset.category) || t.prefix;
+      return getRows("/rest/v1/equipment_type_info?category=eq." + encodeURIComponent(cat) + "&select=title,item_match,used_for,typical_methods,notes,sort_order&order=sort_order.asc").then(function (r) { out.info = pickInfo(r, out.asset); }, function () { out.info = null; });
+    }).then(function () {
       if (t.prefix !== "PMP") return;
       var q = out.asset && out.asset.podio_item_id ? "podio_item_id=eq." + out.asset.podio_item_id : "serial=eq." + encodeURIComponent(t.serial);
       return getRows("/rest/v1/v_field_pumps?" + q + "&select=*&limit=1").then(function (r) { out.pump = r[0] || null; }, function (e) { if (!e.missing) throw e; });
@@ -257,8 +275,8 @@
     if (!t) return renderStaffHome(msg);
     cur = { target: t, asset: null, pump: null, last: null, regMissing: false, offline: false, open: null, photos: {}, busy: false };
     APP.innerHTML = '<div class="card">Loading ' + esc(t.code) + "…</div>";
-    loadAsset(t).then(function (o) { for (var k in o) cur[k] = o[k]; paintStaff(msg); }, function (e) {
-      if (e.auth) { lsDel(AUTH_KEY); lsDel(CACHE_KEY); renderPublic("Your session has ended. Please sign in again.", true); } else paintStaff(msg);
+    loadAsset(t).then(function (o) { for (var k in o) cur[k] = o[k]; paintStaff(msg); autoScan(t); }, function (e) {
+      if (e.auth) { lsDel(AUTH_KEY); lsDel(CACHE_KEY); renderPublic("Your session has ended. Please sign in again.", true); } else { paintStaff(msg); autoScan(t); }
     });
   }
   function paintStaff(msg) {
@@ -275,12 +293,100 @@
     else h += row("Serial / ID", esc(t.serial));
     if (p) h += row("Make / model", esc([p.make, p.model].filter(Boolean).join(" "))) + row("Calibration", esc(p.status)) + row("Cal due", p.calibration_due ? esc(dateAu(p.calibration_due)) + calBadge(p.calibration_due) : "") + row("Condition", esc(p.condition));
     h += "</div>";
-    h += '<div class="card"><b>Last seen</b>' + (l ? row("When", esc(awst(l.scanned_at))) + row("Who", esc(l.scanned_by_name || l.scanned_by_email)) + row("Action", esc(String(l.event_type).replace(/_/g, " "))) + (l.lat != null ? row("Where", '<a href="https://maps.google.com/?q=' + l.lat + "," + l.lng + '" target="_blank" rel="noopener">map</a>') : "") + row("Job", esc(l.job_number)) : '<div style="color:#5b6b78">No scans recorded yet.</div>') + "</div>";
+    h += infoHtml();
+    h += '<div id="seen">' + seenHtml() + "</div>";
     h += '<div class="gps" id="gps" style="margin:0 0 10px"></div><div id="panel"></div><div class="grid" id="menu">';
     menuFor(t).forEach(function (id) { h += '<button data-act="' + id + '">' + esc(ACT[id].label) + "</button>"; });
     h += '<button class="sec" data-home="1">Scan another item</button></div>';
     var q = lsGet(QUEUE_KEY, []); if (q.length) h += '<div class="msg m-info">' + q.length + " scan(s) waiting to sync.</div>";
     APP.innerHTML = h; paintGps(); bindMenu();
+  }
+  var GPS_WHY = { denied: "No location (location permission denied)", unavailable: "No location (GPS unavailable)", timeout: "No location (no GPS fix in time)", pending: "Location pending…" };
+  function whoOf(e) { return e.scanned_by_name || e.scanned_by_email || "Unknown"; }
+  function evLabel(t) { return t === "scan" ? "Scanned / opened" : String(t || "").replace(/_/g, " "); }
+  function whereOf(e) {
+    var la = Number(e.lat), ln = Number(e.lng);
+    if (e.lat != null && e.lng != null && isFinite(la) && isFinite(ln)) return '<a href="https://www.google.com/maps/search/?api=1&amp;query=' + la + "," + ln + '" target="_blank" rel="noopener">' + la.toFixed(5) + ", " + ln.toFixed(5) + "</a>" + (e.gps_accuracy_m != null ? " (±" + Math.round(e.gps_accuracy_m) + " m)" : "");
+    return '<span style="color:#5b6b78">' + esc(GPS_WHY[e.gps_status] || "No location") + "</span>";
+  }
+  function seenHtml() {
+    var l = cur.last, hist = cur.hist || [], h = '<div class="card" id="lastseen"><b>Last seen</b>';
+    if (!l) h += '<div style="color:#5b6b78">No scans recorded yet.</div>';
+    else h += row("When", esc(awst(l.scanned_at))) + row("Who", esc(whoOf(l))) + row("Action", esc(evLabel(l.event_type))) + row("Where", whereOf(l)) + row("Job", esc(l.job_number)) + row("Note", esc(l.note));
+    h += "</div>";
+    if (hist.length) {
+      h += '<div class="card" id="history"><b>Recent scans</b><ol class="hist">';
+      hist.slice(0, 10).forEach(function (e) { h += "<li><div><b>" + esc(whoOf(e)) + "</b> · " + esc(awst(e.scanned_at)) + '</div><div class="hm">' + esc(evLabel(e.event_type)) + (e.job_number ? " · Job " + esc(e.job_number) : "") + " · " + whereOf(e) + "</div></li>"; });
+      h += "</ol></div>";
+    }
+    return h;
+  }
+  function repaintSeen() { var el = document.getElementById("seen"); if (el) el.innerHTML = seenHtml(); }
+  function infoHtml() {
+    var i = cur.info; if (!i || !i.used_for) return "";
+    var h = '<div class="card" id="usedfor"><b>What it\'s used for</b>' + (i.title ? '<div class="it">' + esc(i.title) + "</div>" : "") + '<p class="iu">' + esc(i.used_for) + "</p>";
+    if (i.typical_methods) h += '<div class="hm"><b>Typical methods:</b> ' + esc(i.typical_methods) + "</div>";
+    if (i.notes) h += '<div class="hm" style="margin-top:4px"><b>Notes:</b> ' + esc(i.notes) + "</div>";
+    return h + "</div>";
+  }
+
+  /* ---------- automatic scan audit: one 'scan' row per user per asset per 5 minutes ---------- */
+  var SCAN_KEY = "envss-eq-autoscan-v1", SCAN_WINDOW_MS = 5 * 60000, GPS_FOLLOWUP_MS = 15000;
+  function scanClientId(uid, code, bucket) {
+    /* same user + asset + 5-minute bucket -> same id, so the unique client_id index turns a duplicate into a harmless 409 */
+    if (!(window.crypto && crypto.subtle && window.TextEncoder)) return Promise.resolve(uuid());
+    return crypto.subtle.digest("SHA-256", new TextEncoder().encode("envss-eq-scan|" + uid + "|" + code + "|" + bucket)).then(function (d) {
+      var b = new Uint8Array(d).slice(0, 16); b[6] = (b[6] & 0x0f) | 0x50; b[8] = (b[8] & 0x3f) | 0x80;
+      var x = Array.prototype.map.call(b, function (v) { return ("0" + v.toString(16)).slice(-2); }).join("");
+      return x.slice(0, 8) + "-" + x.slice(8, 12) + "-" + x.slice(12, 16) + "-" + x.slice(16, 20) + "-" + x.slice(20);
+    }, function () { return uuid(); });
+  }
+  function queuedIndex(clientId) { var q = lsGet(QUEUE_KEY, []); for (var i = 0; i < q.length; i++) if (q[i].ev && q[i].ev.client_id === clientId) return i; return -1; }
+  function refreshSeen(t, pendingEv) {
+    return getRows(histPath(t.code)).then(function (r) {
+      if (!cur.target || cur.target.code !== t.code) return;
+      cur.hist = r || []; cur.last = cur.hist[0] || null; repaintSeen();
+    }, function () {
+      if (!pendingEv || !cur.target || cur.target.code !== t.code) return;
+      cur.hist = [pendingEv].concat(cur.hist || []).slice(0, 10); cur.last = pendingEv; repaintSeen();
+    });
+  }
+  function autoScan(t) {
+    var s = getSession(); if (!t || !validSession(s)) return Promise.resolve();
+    var seen = lsGet(SCAN_KEY, {}), now = Date.now();
+    for (var k in seen) if (!seen[k] || now - seen[k].at > SCAN_WINDOW_MS) delete seen[k];
+    if (seen[t.code]) { lsSet(SCAN_KEY, seen); return Promise.resolve(); }
+    seen[t.code] = { at: now }; lsSet(SCAN_KEY, seen);
+    var clientId, ev;
+    return scanClientId(s.user.id, t.code, Math.floor(now / SCAN_WINDOW_MS)).then(function (id) { clientId = id; return gpsNow(3000); }).then(function () {
+      var g = gpsFields(), a = cur.target && cur.target.code === t.code ? cur.asset : null;
+      ev = { client_id: clientId, asset_code: t.code, asset_prefix: t.prefix, serial: (a && a.serial) || t.serial,
+        event_type: "scan", scanned_at: new Date(now).toISOString(), scanned_by_user_id: s.user.id, scanned_by_name: s.user.name || null, scanned_by_email: s.user.email,
+        gps_status: g.gps_status, lat: g.lat, lng: g.lng, gps_accuracy_m: g.gps_accuracy_m, gps_fix_at: g.gps_fix_at,
+        job_number: null, note: null, source: "eq_landing", photo_urls: [],
+        payload: { ua: navigator.userAgent, tz_offset_min: new Date().getTimezoneOffset(), app: "envss-eq/2", registry_hit: !!a, auto: true } };
+      var q = lsGet(QUEUE_KEY, []); q.push({ ev: ev, photos: {} }); lsSet(QUEUE_KEY, q);
+      return flushQueue();
+    }).then(function () {
+      refreshSeen(t, ev);
+      if (ev.gps_status === "pending") return followGps(t, ev, now);
+    }).catch(function (e) { try { console.warn("envss-eq auto-scan:", e && e.message); } catch (x) {} });
+  }
+  /* GPS was still warming up when the scan was saved: add the location when the fix arrives (or record why there is none) */
+  function followGps(t, ev, started) {
+    return new Promise(function (res) {
+      var iv = setInterval(function () {
+        if (gps.status === "pending" && Date.now() - started < GPS_FOLLOWUP_MS) return;
+        clearInterval(iv); res();
+      }, 500);
+    }).then(function () {
+      var g = gpsFields(gps.status === "pending" ? "timeout" : gps.status);
+      g.payload = Object.assign({}, ev.payload, { gps_followup: true, gps_followup_s: Math.round((Date.now() - started) / 1000) });
+      var i = queuedIndex(ev.client_id);
+      if (i >= 0) { var q = lsGet(QUEUE_KEY, []); Object.assign(q[i].ev, g); lsSet(QUEUE_KEY, q); return flushQueue(); }
+      return api("/rest/v1/equipment_scan_events?client_id=eq." + encodeURIComponent(ev.client_id) + "&gps_status=eq.pending", { method: "PATCH", headers: { "Content-Type": "application/json", Prefer: "return=minimal" }, body: JSON.stringify(g) });
+    }).then(function () { Object.assign(ev, gpsFields(gps.status === "pending" ? "timeout" : gps.status)); return refreshSeen(t, ev); })
+      .catch(function (e) { try { console.warn("envss-eq gps follow-up:", e && e.message); } catch (x) {} });
   }
   function bindMenu() {
     APP.querySelectorAll("[data-act]").forEach(function (b) { b.onclick = function () { openAction(b.getAttribute("data-act")); }; });
@@ -320,7 +426,7 @@
     gpsNow().then(function () {
       var ev = { client_id: uuid(), asset_code: cur.target.code, asset_prefix: cur.target.prefix, serial: (cur.asset && cur.asset.serial) || cur.target.serial,
         event_type: d.ev, scanned_at: new Date().toISOString(), scanned_by_user_id: s.user.id, scanned_by_name: s.user.name || null, scanned_by_email: s.user.email,
-        gps_status: gps.status, lat: gps.status === "ok" ? gps.lat : null, lng: gps.status === "ok" ? gps.lng : null, gps_accuracy_m: gps.status === "ok" ? gps.acc : null, gps_fix_at: gps.status === "ok" ? gps.ts : null,
+        gps_status: gps.status === "pending" ? "timeout" : gps.status, lat: gps.status === "ok" ? gps.lat : null, lng: gps.status === "ok" ? gps.lng : null, gps_accuracy_m: gps.status === "ok" ? gps.acc : null, gps_fix_at: gps.status === "ok" ? gps.ts : null,
         job_number: job || null, note: note || null, source: "eq_landing", photo_urls: [], payload: { ua: navigator.userAgent, tz_offset_min: new Date().getTimezoneOffset(), app: "envss-eq/1", registry_hit: !!cur.asset } };
       var q = lsGet(QUEUE_KEY, []); q.push({ ev: ev, photos: cur.photos }); 
       if (!lsSet(QUEUE_KEY, q)) { q.pop(); throw new Error("Phone storage full: could not save the scan. Remove photos or sync first."); }
@@ -331,10 +437,11 @@
       loadAsset(cur.target).then(function (o) { for (var k in o) cur[k] = o[k]; paintStaff(m); }, function () { paintStaff(m); });
     }, function (e) { cur.busy = false; var b = document.getElementById("save"); if (b) b.disabled = false; alert(e.message || e); });
   }
-  var flushing = false;
+  var flushing = false, flushP = Promise.resolve();
   function dataToBlob(du) { var p = du.split(","), bin = atob(p[1]), a = new Uint8Array(bin.length); for (var i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i); return new Blob([a], { type: "image/jpeg" }); }
   function flushQueue() {
-    if (flushing || !navigator.onLine) return Promise.resolve();
+    if (flushing) return flushP;
+    if (!navigator.onLine) return Promise.resolve();
     var s = getSession(); if (!validSession(s)) return Promise.resolve();
     flushing = true;
     function next() {
@@ -351,10 +458,12 @@
         return api("/rest/v1/equipment_scan_events", { method: "POST", headers: { "Content-Type": "application/json", Prefer: "return=minimal" }, body: JSON.stringify(it.ev) });
       }).then(function (r) {
         if (r.ok || r.status === 409) { var q2 = lsGet(QUEUE_KEY, []); q2.shift(); lsSet(QUEUE_KEY, q2); return next(); }
+        if (it.ev.event_type === "scan" && r.status >= 400 && r.status < 500 && r.status !== 401) { var q3 = lsGet(QUEUE_KEY, []); q3.shift(); lsSet(QUEUE_KEY, q3); try { console.warn("envss-eq auto-scan dropped:", r.status); } catch (x) {} return next(); }
         return r.text().then(function (tx) { throw new Error("save " + r.status + " " + tx.slice(0, 160)); });
       });
     }
-    return next().catch(function (e) { try { console.warn("envss-eq sync paused:", e.message); } catch (x) {} }).then(function () { flushing = false; });
+    flushP = next().catch(function (e) { try { console.warn("envss-eq sync paused:", e.message); } catch (x) {} }).then(function () { flushing = false; });
+    return flushP;
   }
   window.addEventListener("online", function () { flushQueue(); });
 

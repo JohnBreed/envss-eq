@@ -12,3 +12,12 @@ Prepared 12 Dec 2026. Local files only; no GitHub repo, DNS, Supabase or Podio c
 5. Test: signed out on a phone -> https://eq.envss.com.au/ENVSS-PMP-84274 shows only the ENVSS landing page; sign in with the envss.com.au Google account -> equipment card.
 
 Local test: python3 test_local.py (Playwright + Chrome, mocked Supabase; 32 checks). Local server mimicking GitHub Pages 404 routing: python3 dev_server.py
+
+## Update 15 Dec 2026 - automatic scan audit + "What it's used for"
+Live path: push to main on github.com/JohnBreed/envss-eq -> GitHub Pages (custom domain eq.envss.com.au, DNS-only CNAME in Cloudflare).
+Supabase (applied 15 Dec 2026 as migrations eq_02_scan_audit_type_info and eq_03_seed_equipment_type_info, local copies kept out of git):
+- every signed-in page open logs an equipment_scan_events row with event_type 'scan' (max one per user per asset per 5 min);
+  GPS that arrives late is filled in by an update limited to the scanner's own 'scan' rows and to the location columns only.
+- public.equipment_type_info (category, optional item_match regex, title, used_for, typical_methods, notes) drives the
+  "What it's used for" card; edit it in the Supabase table editor. No row = card hidden.
+Local test: python3 test_local.py (52 checks).
