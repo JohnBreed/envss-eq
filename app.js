@@ -149,6 +149,9 @@
   }
   function cleanUrl() { try { history.replaceState(null, "", location.pathname); } catch (e) {} }
 
+  /* "Home" in the banner: signed-in staff only; goes to the signed-in home page ("/"), leaving any stock take / pump overview sub-view. */
+  function setHomeLink(on) { var a = document.getElementById("homelink"); if (a) a.hidden = !on; }
+
   /* ---------- routing ---------- */
   var urlTarget = null;
   function currentTarget() { return urlTarget; }
@@ -164,7 +167,7 @@
 
   /* ---------- PUBLIC VIEW: no equipment data, no Supabase equipment queries ---------- */
   function renderPublic(note, hasTarget) {
-    stopGps(); WHO.textContent = "";
+    stopGps(); WHO.textContent = ""; setHomeLink(false);
     var svc = publicService(urlTarget ? urlTarget.prefix : "");
     var h = "";
     if (note) h += '<div class="msg m-warn">' + esc(note) + "</div>";
@@ -275,6 +278,7 @@
 
   function renderStaff(msg) {
     var s = getSession(); WHO.innerHTML = esc(s.user.name || s.user.email) + ' · <a href="#" id="so" style="color:#fff">sign out</a>';
+    setHomeLink(true);
     document.getElementById("so").onclick = function (e) { e.preventDefault(); signOut(); };
     startGps(); flushQueue(); stSync();
     var t = urlTarget;
@@ -833,6 +837,7 @@
   function renderStockTake(msg, msgCls) {
     stStopCam(); stopScanner();
     var s = getSession(); WHO.innerHTML = esc(s.user.name || s.user.email) + ' · <a href="#" id="so" style="color:#fff">sign out</a>';
+    setHomeLink(true);
     document.getElementById("so").onclick = function (e) { e.preventDefault(); signOut(); };
     startGps(); stSync();
     var a = stActive(), h = '<div id="stmsg">' + (msg ? '<div class="msg ' + (msgCls || "m-ok") + '">' + esc(msg) + "</div>" : "") + "</div>";
@@ -1106,6 +1111,7 @@
   function renderPumpOverview() {
     stopScanner();
     var s = getSession(); WHO.innerHTML = esc(s.user.name || s.user.email) + ' · <a href="#" id="so" style="color:#fff">sign out</a>';
+    setHomeLink(true);
     document.getElementById("so").onclick = function (e) { e.preventDefault(); signOut(); };
     APP.innerHTML = '<div class="card">Loading pump overview…</div>';
     staleLoad(true).then(function (d) {
