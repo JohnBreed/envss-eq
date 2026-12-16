@@ -5,3 +5,4 @@ shot-*.png
 __pycache__/
 supabase_migration_002_scan_audit.sql
 seed_equipment_type_info.sql
+supabase_migration_004_stock_take.sql

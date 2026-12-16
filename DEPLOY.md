@@ -21,3 +21,15 @@ Supabase (applied 15 Dec 2026 as migrations eq_02_scan_audit_type_info and eq_03
 - public.equipment_type_info (category, optional item_match regex, title, used_for, typical_methods, notes) drives the
   "What it's used for" card; edit it in the Supabase table editor. No row = card hidden.
 Local test: python3 test_local.py (52 checks).
+
+## Update 16 Dec 2026 - Stock Take Mode
+Live path unchanged: push to main on github.com/JohnBreed/envss-eq -> GitHub Pages.
+Start a session: https://eq.envss.com.au/stocktake (or https://eq.envss.com.au/?stocktake=1, or the "Stock take mode" button on the signed-in home page).
+Supabase (applied 16 Dec 2026 as migrations eq_04_stock_take and eq_05_stock_take_views_readonly; local copy supabase_migration_004_stock_take.sql kept out of git):
+- public.equipment_stock_take_sessions: one row per session (stock_date, location, started_by_*, started_at, ended_at). Staff read; own insert;
+  owner may set ended_at only (column grant). No delete.
+- Each counted item = one public.equipment_scan_events row with event_type 'stock_take' and
+  payload.stock_take = {session_id, stock_date, location}. Unique per session + asset. Trigger requires a session started by the same user.
+- Review views v_equipment_stock_take_sessions (with item_count) and v_equipment_stock_take_items (read-only for staff).
+- v_equipment_last_seen and the asset page "Recent scans" exclude stock_take rows. Nothing writes equipment_assets.
+Local test: python3 test_local.py (74 checks).

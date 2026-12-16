@@ -209,7 +209,7 @@
   /* ---------- STAFF VIEW ---------- */
   var cur = { target: null, asset: null, pump: null, last: null, hist: [], info: null, regMissing: false, offline: false, open: null, photos: {}, busy: false };
   var HIST_COLS = "event_type,scanned_at,scanned_by_name,scanned_by_email,gps_status,lat,lng,gps_accuracy_m,job_number,note";
-  function histPath(code) { return "/rest/v1/equipment_scan_events?asset_code=eq." + encodeURIComponent(code) + "&select=" + HIST_COLS + "&order=scanned_at.desc,id.desc&limit=10"; }
+  function histPath(code) { return "/rest/v1/equipment_scan_events?asset_code=eq." + encodeURIComponent(code) + "&select=" + HIST_COLS + "&event_type=neq.stock_take&order=scanned_at.desc,id.desc&limit=10"; }   /* stock takes are reviewed per session */
   /* "What it's used for": first row whose item_match regex fits the item name (lowest sort_order), else the category default */
   function pickInfo(rows, asset) {
     var name = (asset && asset.item_name) || "", def = null;
@@ -270,17 +270,24 @@
   function renderStaff(msg) {
     var s = getSession(); WHO.innerHTML = esc(s.user.name || s.user.email) + ' · <a href="#" id="so" style="color:#fff">sign out</a>';
     document.getElementById("so").onclick = function (e) { e.preventDefault(); signOut(); };
-    startGps(); flushQueue();
+    startGps(); flushQueue(); stSync();
     var t = urlTarget;
+    if (!t && wantsStockTake()) return renderStockTake(msg);
     if (!t) return renderStaffHome(msg);
     cur = { target: t, asset: null, pump: null, last: null, regMissing: false, offline: false, open: null, photos: {}, busy: false };
     APP.innerHTML = '<div class="card">Loading ' + esc(t.code) + "…</div>";
-    loadAsset(t).then(function (o) { for (var k in o) cur[k] = o[k]; paintStaff(msg); autoScan(t); }, function (e) {
-      if (e.auth) { lsDel(AUTH_KEY); lsDel(CACHE_KEY); renderPublic("Your session has ended. Please sign in again.", true); } else { paintStaff(msg); autoScan(t); }
+    loadAsset(t).then(function (o) { for (var k in o) cur[k] = o[k]; paintStaff(msg); autoScan(t); stockTakeOnOpen(t); }, function (e) {
+      if (e.auth) { lsDel(AUTH_KEY); lsDel(CACHE_KEY); renderPublic("Your session has ended. Please sign in again.", true); } else { paintStaff(msg); autoScan(t); stockTakeOnOpen(t); }
     });
+  }
+  function stockTakeOnOpen(t) {
+    if (!stActive()) return;
+    stPaintBanner(null);
+    stockTakeRecord(t, "scan").then(function (res) { if (cur.target && cur.target.code === t.code) stPaintBanner(res); }, function (e) { if (cur.target && cur.target.code === t.code) stPaintBanner({ status: "error", error: e.message || e }); });
   }
   function paintStaff(msg) {
     var t = cur.target, a = cur.asset, p = cur.pump, l = cur.last, h = "";
+    if (stActive()) h += '<div id="stholder">' + stBannerHtml(null) + "</div>";
     if (msg) h += '<div class="msg m-ok">' + esc(msg) + "</div>";
     if (cur.offline) h += '<div class="msg m-warn">Offline or unreachable' + (cur.cachedAt ? " — showing details saved on this phone from " + esc(awst(cur.cachedAt)) : "") + ". Scans are saved and will sync when you are back online.</div>";
     if (cur.regMissing) h += '<div class="msg m-warn">The equipment register is not set up yet (database migration pending). Scans can still be logged.</div>';
@@ -297,7 +304,7 @@
     h += '<div id="seen">' + seenHtml() + "</div>";
     h += '<div class="gps" id="gps" style="margin:0 0 10px"></div><div id="panel"></div><div class="grid" id="menu">';
     menuFor(t).forEach(function (id) { h += '<button data-act="' + id + '">' + esc(ACT[id].label) + "</button>"; });
-    h += '<button class="sec" data-home="1">Scan another item</button></div>';
+    h += '<button class="sec" data-home="1">' + (stActive() ? "Back to stock take / next item" : "Scan another item") + "</button></div>";
     var q = lsGet(QUEUE_KEY, []); if (q.length) h += '<div class="msg m-info">' + q.length + " scan(s) waiting to sync.</div>";
     APP.innerHTML = h; paintGps(); bindMenu();
   }
@@ -390,7 +397,7 @@
   }
   function bindMenu() {
     APP.querySelectorAll("[data-act]").forEach(function (b) { b.onclick = function () { openAction(b.getAttribute("data-act")); }; });
-    APP.querySelectorAll("[data-home]").forEach(function (b) { b.onclick = function () { urlTarget = null; try { history.pushState(null, "", "/"); } catch (e) {} renderStaff(); }; });
+    APP.querySelectorAll("[data-home]").forEach(function (b) { b.onclick = function () { urlTarget = null; var back = stActive() ? "/?stocktake=1" : "/"; try { history.pushState(null, "", back); } catch (e) {} renderStaff(); }; });
   }
   function fieldAppUrl() { var a = cur.asset, t = cur.target; return (C.fieldAppUrl || "https://field.envss.com.au/field.html") + "#scan=" + encodeURIComponent((a && a.serial) || t.serial); }
   function openAction(id) {
@@ -472,6 +479,9 @@
     var h = msg ? '<div class="msg m-ok">' + esc(msg) + "</div>" : "";
     h += '<div class="card"><b>Look up equipment</b><label>Asset code (e.g. ENVSS-PMP-84274)</label><input type="text" id="manual" autocapitalize="characters" autocomplete="off" placeholder="ENVSS-XXX-12345"><button id="lookup">Open</button></div>';
     h += '<div class="card"><b>Scan a QR label</b><div id="scanbox"></div><button id="scanbtn" class="sec">Start camera scanner</button></div>';
+    var sta = stActive();
+    h += '<div class="card" id="sthomecard"><b>Stock take</b>' + (sta ? '<div class="msg m-info">Stock take in progress: ' + esc(dateAu(sta.stock_date)) + " · " + esc(sta.location) + " · " + stItemsLocal(sta.id).length + ' counted</div>' : "") +
+      '<button id="stopen" class="' + (sta ? "" : "sec") + '">' + (sta ? "Continue stock take" : "Stock take mode (start / review past stock takes)") + "</button></div>";
     var q = lsGet(QUEUE_KEY, []); if (q.length) h += '<div class="msg m-info">' + q.length + " scan(s) waiting to sync.</div>";
     h += '<div class="gps" id="gps"></div>';
     APP.innerHTML = h; paintGps();
@@ -479,6 +489,7 @@
     document.getElementById("lookup").onclick = doLookup;
     document.getElementById("manual").onkeydown = function (e) { if (e.key === "Enter") doLookup(); };
     document.getElementById("scanbtn").onclick = startScanner;
+    document.getElementById("stopen").onclick = function () { try { history.pushState(null, "", "/?stocktake=1"); } catch (e) {} renderStockTake(); };
   }
   var stream = null;
   function startScanner() {
@@ -494,6 +505,253 @@
     }, function () { box.innerHTML = '<div class="msg m-warn">Camera permission was not given.</div>'; });
   }
   function stopScanner() { if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; } }
+
+
+  /* ---------- STOCK TAKE MODE (16 Dec 2026) ----------
+     A session = one row in equipment_stock_take_sessions (date, location, who). Each item counted = one 'stock_take' row in
+     equipment_scan_events with payload.stock_take = {session_id, stock_date, location}. Pure log: nothing here writes
+     equipment_assets or changes any status. The active session lives on this phone (localStorage) so QR scans that open an
+     asset page are counted too. Sessions/items not yet sent are kept in ST_PEND_KEY and retried. */
+  var ST_ACTIVE_KEY = "envss-eq-stocktake-active-v1", ST_PEND_KEY = "envss-eq-stocktake-pending-v1", ST_CACHE_KEY = "envss-eq-stocktake-cache-v1";
+  var ST_LOCS_KEY = "envss-eq-stocktake-locations-v1", ST_PRESETS = ["Office", "Workshop", "Store"];
+  function todayAwst() { try { return new Date().toLocaleDateString("en-CA", { timeZone: "Australia/Perth" }); } catch (e) { return new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10); } }
+  function stActive() {
+    var a = lsGet(ST_ACTIVE_KEY, null), s = getSession();
+    if (!a || !a.id || !validSession(s)) return null;
+    if (a.user_id !== s.user.id) return null;           /* someone else signed in on this phone */
+    return a;
+  }
+  function stPend() { var p = lsGet(ST_PEND_KEY, { sessions: [], items: [], ends: [] }); p.sessions = p.sessions || []; p.items = p.items || []; p.ends = p.ends || []; return p; }
+  function stCacheAdd(sid, item) { var c = lsGet(ST_CACHE_KEY, {}); var l = c[sid] || []; if (!l.some(function (x) { return x.asset_code === item.asset_code; })) l.push(item); c[sid] = l; lsSet(ST_CACHE_KEY, c); }
+  function stCacheGet(sid) { return (lsGet(ST_CACHE_KEY, {})[sid] || []); }
+  function stItemsLocal(sid) {
+    var l = stCacheGet(sid).slice();
+    stPend().items.forEach(function (it) { if (it.sid === sid && !l.some(function (x) { return x.asset_code === it.ev.asset_code; })) l.push(it.local); });
+    return l;
+  }
+  function stRememberLoc(loc) { var a = lsGet(ST_LOCS_KEY, []).filter(function (x) { return x.toLowerCase() !== loc.toLowerCase(); }); a.unshift(loc); lsSet(ST_LOCS_KEY, a.slice(0, 6)); }
+
+  var stSyncing = false, stSyncP = Promise.resolve();
+  function stSync() {
+    if (stSyncing) return stSyncP;
+    if (!navigator.onLine) return Promise.resolve();
+    var s = getSession(); if (!validSession(s)) return Promise.resolve();
+    stSyncing = true;
+    function sessions() {
+      var p = stPend(); if (!p.sessions.length) return Promise.resolve();
+      var row = p.sessions[0];
+      return api("/rest/v1/equipment_stock_take_sessions", { method: "POST", headers: { "Content-Type": "application/json", Prefer: "resolution=ignore-duplicates,return=minimal" }, body: JSON.stringify(row) }).then(function (r) {
+        if (r.ok || r.status === 409) { var p2 = stPend(); p2.sessions = p2.sessions.filter(function (x) { return x.id !== row.id; }); lsSet(ST_PEND_KEY, p2); return sessions(); }
+        return r.text().then(function (tx) { throw new Error("session " + r.status + " " + tx.slice(0, 120)); });
+      });
+    }
+    function items() {
+      var p = stPend(); if (!p.items.length) return Promise.resolve();
+      var it = p.items[0];
+      if (p.sessions.some(function (x) { return x.id === it.sid; })) return Promise.resolve();   /* its session is not saved yet */
+      return api("/rest/v1/equipment_scan_events", { method: "POST", headers: { "Content-Type": "application/json", Prefer: "return=minimal" }, body: JSON.stringify(it.ev) }).then(function (r) {
+        if (r.ok || r.status === 409) {
+          var p2 = stPend(); p2.items = p2.items.filter(function (x) { return x.ev.client_id !== it.ev.client_id; }); lsSet(ST_PEND_KEY, p2);
+          stCacheAdd(it.sid, it.local); return items();
+        }
+        if (r.status === 400 || r.status === 403 || r.status === 404) {   /* rejected: keep it, move it behind the others, stop this pass */
+          return r.text().then(function (tx) { try { console.warn("envss-eq stock take item not saved:", r.status, tx.slice(0, 160)); } catch (x) {} var p3 = stPend(); var bad = p3.items.shift(); p3.items.push(bad); lsSet(ST_PEND_KEY, p3); });
+        }
+        return r.text().then(function (tx) { throw new Error("item " + r.status + " " + tx.slice(0, 120)); });
+      });
+    }
+    function ends() {
+      var p = stPend(); if (!p.ends.length) return Promise.resolve();
+      var en = p.ends[0];
+      if (p.sessions.some(function (x) { return x.id === en.id; })) return Promise.resolve();
+      return api("/rest/v1/equipment_stock_take_sessions?id=eq." + encodeURIComponent(en.id), { method: "PATCH", headers: { "Content-Type": "application/json", Prefer: "return=minimal" }, body: JSON.stringify({ ended_at: en.ended_at }) }).then(function (r) {
+        if (r.ok) { var p2 = stPend(); p2.ends = p2.ends.filter(function (x) { return x.id !== en.id; }); lsSet(ST_PEND_KEY, p2); return ends(); }
+        return r.text().then(function (tx) { throw new Error("end " + r.status + " " + tx.slice(0, 120)); });
+      });
+    }
+    stSyncP = sessions().then(items).then(ends).catch(function (e) { try { console.warn("envss-eq stock take sync paused:", e && e.message); } catch (x) {} }).then(function () { stSyncing = false; });
+    return stSyncP;
+  }
+  window.addEventListener("online", function () { stSync(); });
+
+  /* Count one asset in the active session. Resolves {status: counted|duplicate|none, ...}. Never touches equipment_assets. */
+  function stockTakeRecord(t, via) {
+    var a = stActive(), s = getSession();
+    if (!a || !t) return Promise.resolve({ status: "none" });
+    if (stItemsLocal(a.id).some(function (x) { return x.asset_code === t.code; })) return Promise.resolve({ status: "duplicate", session: a });
+    var now = Date.now();
+    return gpsNow(3000).then(function () {
+      if (stItemsLocal(a.id).some(function (x) { return x.asset_code === t.code; })) return { status: "duplicate", session: a };
+      var g = gpsFields(gps.status === "pending" ? "timeout" : gps.status), asset = cur && cur.target && cur.target.code === t.code ? cur.asset : null;
+      var ev = { client_id: uuid(), asset_code: t.code, asset_prefix: t.prefix, serial: (asset && asset.serial) || t.serial,
+        event_type: "stock_take", scanned_at: new Date(now).toISOString(), scanned_by_user_id: s.user.id, scanned_by_name: s.user.name || null, scanned_by_email: s.user.email,
+        gps_status: g.gps_status, lat: g.lat, lng: g.lng, gps_accuracy_m: g.gps_accuracy_m, gps_fix_at: g.gps_fix_at,
+        job_number: null, note: null, source: "eq_landing", photo_urls: [],
+        payload: { ua: navigator.userAgent, app: "envss-eq/3", via: via || "scan", registry_hit: asset ? true : null,
+          stock_take: { session_id: a.id, stock_date: a.stock_date, location: a.location } } };
+      var local = { asset_code: t.code, item_name: asset && asset.item_name || null, scanned_at: ev.scanned_at, scanned_by_name: ev.scanned_by_name, scanned_by_email: ev.scanned_by_email, via: via || "scan" };
+      var p = stPend(); p.items.push({ sid: a.id, ev: ev, local: local });
+      if (!lsSet(ST_PEND_KEY, p)) throw new Error("Phone storage full: could not save the stock take entry.");
+      return stSync().then(function () { var still = stPend().items.some(function (x) { return x.ev.client_id === ev.client_id; }); return { status: "counted", session: a, synced: !still }; });
+    });
+  }
+  function stStart(date, loc) {
+    var s = getSession(), id = uuid(), now = new Date().toISOString();
+    var row = { id: id, stock_date: date, location: loc, started_by_user_id: s.user.id, started_by_name: s.user.name || null, started_by_email: s.user.email, started_at: now };
+    var p = stPend(); p.sessions.push(row); lsSet(ST_PEND_KEY, p);
+    lsSet(ST_ACTIVE_KEY, { id: id, stock_date: date, location: loc, user_id: s.user.id, started_at: now });
+    stRememberLoc(loc);
+    return stSync();
+  }
+  function stEnd() {
+    var a = stActive(); if (!a) return Promise.resolve();
+    var p = stPend(); p.ends.push({ id: a.id, ended_at: new Date().toISOString() }); lsSet(ST_PEND_KEY, p);
+    lsDel(ST_ACTIVE_KEY);
+    return stSync();
+  }
+  function stBannerHtml(res) {
+    var a = stActive(); if (!a) return "";
+    var state = !res ? "Checking…" : res.status === "counted" ? (res.synced ? "Counted in this stock take." : "Counted (saved on this phone, will sync).") : res.status === "duplicate" ? "Already counted in this stock take (not counted twice)." : "Not counted: " + (res.error || "error");
+    return '<div class="card" id="stbanner" style="border-color:#0b4f6c;background:#e5f1f7"><b>Stock take in progress</b>' +
+      row("Stock take", esc(dateAu(a.stock_date)) + " · " + esc(a.location)) + '<div id="ststate" style="margin:6px 0">' + esc(state) + "</div>" +
+      '<a class="btn" href="/?stocktake=1">Back to stock take (next item / end)</a></div>';
+  }
+  function stPaintBanner(res) {
+    var a = stActive(); if (!a) return;
+    var holder = document.getElementById("stholder"); if (!holder) { holder = document.createElement("div"); holder.id = "stholder"; APP.insertBefore(holder, APP.firstChild); }
+    holder.innerHTML = stBannerHtml(res);
+  }
+
+  function stListHtml(items, pendingCodes) {
+    if (!items.length) return '<div style="color:#5b6b78">No items counted yet.</div>';
+    var h = '<ol class="hist">';
+    items.slice().sort(function (x, y) { return String(x.scanned_at).localeCompare(String(y.scanned_at)); }).forEach(function (it, i) {
+      h += '<li><div><b>' + esc(it.asset_code) + "</b>" + (pendingCodes && pendingCodes[it.asset_code] ? ' <span class="badge b-warn">waiting to sync</span>' : "") + "</div>" +
+        (it.item_name ? '<div class="hm">' + esc(it.item_name) + "</div>" : "") + '<div class="hm">' + esc(awst(it.scanned_at)) + (it.via ? " · " + esc(it.via === "typed" ? "typed in" : it.via === "camera" ? "camera scan" : "QR / page open") : "") + "</div></li>";
+    });
+    return h + "</ol>";
+  }
+  function stPendingCodes(sid) { var o = {}; stPend().items.forEach(function (it) { if (it.sid === sid) o[it.ev.asset_code] = true; }); return o; }
+
+  var stScanStream = null, stLastCam = { code: "", at: 0 };
+  function stStopCam() { if (stScanStream) { stScanStream.getTracks().forEach(function (t) { t.stop(); }); stScanStream = null; } }
+  function stStartCam(onCode) {
+    var box = document.getElementById("stscanbox");
+    if (!("BarcodeDetector" in window) || !navigator.mediaDevices) { box.innerHTML = '<div class="msg m-warn">This browser cannot scan QR codes in the page. Use the phone camera app on the label (it opens the asset page and counts the item), or type the code.</div>'; return; }
+    var det = new BarcodeDetector({ formats: ["qr_code"] });
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } }).then(function (stm) {
+      stScanStream = stm; box.innerHTML = '<video id="stvid" playsinline muted></video>'; var v = document.getElementById("stvid"); v.srcObject = stm; v.play();
+      (function tick() {
+        if (!stScanStream) return;
+        det.detect(v).then(function (r) {
+          var t = r.length ? parseCode(r[0].rawValue) : null;
+          if (t && !(stLastCam.code === t.code && Date.now() - stLastCam.at < 4000)) { stLastCam = { code: t.code, at: Date.now() }; onCode(t); }
+          setTimeout(tick, 300);
+        }, function () { setTimeout(tick, 500); });
+      })();
+    }, function () { box.innerHTML = '<div class="msg m-warn">Camera permission was not given.</div>'; });
+  }
+
+  function renderStockTake(msg, msgCls) {
+    stStopCam(); stopScanner();
+    var s = getSession(); WHO.innerHTML = esc(s.user.name || s.user.email) + ' · <a href="#" id="so" style="color:#fff">sign out</a>';
+    document.getElementById("so").onclick = function (e) { e.preventDefault(); signOut(); };
+    startGps(); stSync();
+    var a = stActive(), h = '<div id="stmsg">' + (msg ? '<div class="msg ' + (msgCls || "m-ok") + '">' + esc(msg) + "</div>" : "") + "</div>";
+    if (a) {
+      h += '<div class="card" id="stactive" style="border-color:#0b4f6c"><b>Stock take in progress</b>' + row("Date", esc(dateAu(a.stock_date))) + row("Location", esc(a.location)) +
+        row("By", esc(s.user.name || s.user.email)) + row("Started", esc(awst(a.started_at))) + '<div class="row"><span>Items counted</span><span id="stcount">' + stItemsLocal(a.id).length + "</span></div></div>";
+      h += '<div class="card"><b>Add an item</b><label>Type or paste the asset code</label><input type="text" id="stcode" autocapitalize="characters" autocomplete="off" placeholder="ENVSS-XXX-12345"><button id="stadd">Add to stock take</button>' +
+        '<div id="stscanbox"></div><button id="stcam" class="sec">Scan with camera (stay on this page)</button>' +
+        '<div class="hm">Or scan labels with the phone camera app: each asset page that opens is counted while this session is running.</div></div>';
+      h += '<div class="card" id="stitems"><b>Items in this session</b><div id="stitemlist">' + stListHtml(stItemsLocal(a.id), stPendingCodes(a.id)) + "</div></div>";
+      h += '<button id="stend">End stock take</button>';
+    } else {
+      var locs = ST_PRESETS.concat(lsGet(ST_LOCS_KEY, []).filter(function (x) { return ST_PRESETS.indexOf(x) < 0; }));
+      h += '<div class="card" id="ststart"><b>Start a stock take</b><label>Date</label><input type="date" id="stdate" value="' + todayAwst() + '">' +
+        '<label>Location</label><input type="text" id="stloc" autocomplete="off" placeholder="e.g. Office" value="Office"><div class="chips" id="stlocs">';
+      locs.forEach(function (l) { h += '<button type="button" class="sec" data-loc="' + esc(l) + '">' + esc(l) + "</button>"; });
+      h += '</div><button id="ststartbtn">Start stock take</button><div class="hm">Each item you scan or add is logged with the asset, this date, your sign-in and the location. Nothing else changes.</div></div>';
+    }
+    h += '<div class="card" id="stpast"><b>Past stock takes</b><div id="stpastlist" class="hm">Loading…</div></div>';
+    h += '<button class="sec" id="sthome">Equipment lookup</button>';
+    APP.innerHTML = h;
+    if (a) {
+      var add = function (t, via) {
+        stockTakeRecord(t, via).then(function (res) {
+          var m = document.getElementById("stmsg");
+          if (m) m.innerHTML = '<div class="msg ' + (res.status === "counted" ? "m-ok" : "m-warn") + '">' + esc(t.code + (res.status === "counted" ? (res.synced ? " counted." : " counted (saved on this phone, will sync).") : res.status === "duplicate" ? " already counted in this session." : " not counted.")) + "</div>";
+          stRefreshItems(a.id);
+        }, function (e) { alert(e.message || e); });
+      };
+      var typed = function () { var v = document.getElementById("stcode").value, t = parseCode(v); if (!t) { alert("That does not look like an ENVSS asset code (ENVSS-XXX-…)."); return; } document.getElementById("stcode").value = ""; add(t, "typed"); };
+      document.getElementById("stadd").onclick = typed;
+      document.getElementById("stcode").onkeydown = function (e) { if (e.key === "Enter") typed(); };
+      document.getElementById("stcam").onclick = function () { if (stScanStream) { stStopCam(); document.getElementById("stscanbox").innerHTML = ""; this.textContent = "Scan with camera (stay on this page)"; } else { this.textContent = "Stop camera"; stStartCam(function (t) { add(t, "camera"); }); } };
+      document.getElementById("stend").onclick = function () {
+        if (!confirm("End this stock take (" + stItemsLocal(a.id).length + " items)?")) return;
+        stStopCam(); var n = stItemsLocal(a.id).length, id = a.id;
+        stEnd().then(function () { renderStockTake("Stock take ended: " + n + " item(s) counted."); });
+      };
+    } else {
+      APP.querySelectorAll("[data-loc]").forEach(function (b) { b.onclick = function () { document.getElementById("stloc").value = b.getAttribute("data-loc"); }; });
+      document.getElementById("ststartbtn").onclick = function () {
+        var d = document.getElementById("stdate").value || todayAwst(), l = document.getElementById("stloc").value.trim().slice(0, 120);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) { alert("Please pick the stock take date."); return; }
+        if (!l) { alert("Please enter the location (e.g. Office)."); return; }
+        this.disabled = true;
+        stStart(d, l).then(function () { renderStockTake("Stock take started."); });
+      };
+    }
+    document.getElementById("sthome").onclick = function () { stStopCam(); try { history.pushState(null, "", "/"); } catch (e) {} renderStaff(); };
+    stLoadPast();
+  }
+  function stRefreshItems(sid) {
+    var l = document.getElementById("stitemlist"), c = document.getElementById("stcount");
+    if (l) l.innerHTML = stListHtml(stItemsLocal(sid), stPendingCodes(sid));
+    if (c) c.textContent = stItemsLocal(sid).length;
+  }
+  function stLoadPast() {
+    var box = document.getElementById("stpastlist"); if (!box) return;
+    getRows("/rest/v1/v_equipment_stock_take_sessions?select=*&order=stock_date.desc,started_at.desc&limit=100").then(function (rows) {
+      if (!document.getElementById("stpastlist")) return;
+      if (!rows.length) { box.innerHTML = "No stock takes yet."; return; }
+      var h = "";
+      rows.forEach(function (r) {
+        h += '<button class="sec stsess" data-sid="' + esc(r.id) + '" style="margin-top:6px"><b>' + esc(dateAu(r.stock_date)) + " · " + esc(r.location) + "</b><br><span class=\"hm\">" +
+          esc(r.started_by_name || r.started_by_email) + " · " + r.item_count + " item" + (r.item_count === 1 ? "" : "s") + (r.ended_at ? "" : " · not ended") + "</span></button>";
+      });
+      box.innerHTML = h; box.className = "";
+      box.querySelectorAll("[data-sid]").forEach(function (b) { b.onclick = function () { var id = b.getAttribute("data-sid"); renderStockTakeSession(id, rows.filter(function (r) { return r.id === id; })[0]); }; });
+    }, function (e) { box.innerHTML = '<span class="msg m-warn">Could not load past stock takes' + (navigator.onLine ? "" : " (offline)") + ".</span>"; });
+  }
+  function stCsv(v) { v = v == null ? "" : String(v); if (/^[=+\-@]/.test(v)) v = "'" + v; return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+  function renderStockTakeSession(sid, sess) {
+    stStopCam();
+    APP.innerHTML = '<div class="card">Loading stock take…</div>';
+    Promise.all([
+      sess ? Promise.resolve([sess]) : getRows("/rest/v1/v_equipment_stock_take_sessions?id=eq." + encodeURIComponent(sid) + "&select=*"),
+      getRows("/rest/v1/v_equipment_stock_take_items?session_id=eq." + encodeURIComponent(sid) + "&select=*&order=scanned_at.asc")
+    ]).then(function (rr) {
+      var r = rr[0][0]; if (!r) { renderStockTake("That stock take was not found.", "m-warn"); return; }
+      var items = rr[1] || [];
+      stPend().items.forEach(function (it) { if (it.sid === sid && !items.some(function (x) { return x.asset_code === it.ev.asset_code; })) items.push(Object.assign({}, it.local, { _pending: true })); });
+      var h = '<div class="card" id="stsess"><b>Stock take ' + esc(dateAu(r.stock_date)) + " · " + esc(r.location) + "</b>" + row("Date", esc(dateAu(r.stock_date))) + row("Location", esc(r.location)) +
+        row("By", esc(r.started_by_name || r.started_by_email)) + row("Started", esc(awst(r.started_at))) + row("Ended", r.ended_at ? esc(awst(r.ended_at)) : "Not ended") + row("Items counted", String(items.length)) + "</div>";
+      h += '<div class="card" id="stsessitems"><b>Items</b>' + (items.length ? '<ol class="hist">' + items.map(function (it) { return "<li><div><b>" + esc(it.asset_code) + "</b>" + (it._pending ? ' <span class="badge b-warn">waiting to sync</span>' : "") + '</div><div class="hm">' + esc(awst(it.scanned_at)) + " · " + esc(it.scanned_by_name || it.scanned_by_email || "") + "</div></li>"; }).join("") + "</ol>" : '<div style="color:#5b6b78">No items counted.</div>') + "</div>";
+      h += '<button id="stcsv">Download CSV</button><button class="sec" id="stback">Back to stock take</button>';
+      APP.innerHTML = h;
+      document.getElementById("stback").onclick = function () { renderStockTake(); };
+      document.getElementById("stcsv").onclick = function () {
+        var lines = [["session_id", "stock_date", "location", "session_by", "asset_code", "scanned_at_utc", "scanned_at_awst", "scanned_by", "scanned_by_email", "gps_status", "lat", "lng", "gps_accuracy_m", "entered_via"].map(stCsv).join(",")];
+        items.forEach(function (it) { lines.push([sid, r.stock_date, r.location, r.started_by_name || r.started_by_email, it.asset_code, it.scanned_at, awst(it.scanned_at), it.scanned_by_name || "", it.scanned_by_email || "", it.gps_status || "", it.lat == null ? "" : it.lat, it.lng == null ? "" : it.lng, it.gps_accuracy_m == null ? "" : it.gps_accuracy_m, it.via || ""].map(stCsv).join(",")); });
+        var blob = new Blob(["\ufeff" + lines.join("\r\n") + "\r\n"], { type: "text/csv;charset=utf-8" }), url = URL.createObjectURL(blob), a = document.createElement("a");
+        a.href = url; a.download = "stock-take-" + r.stock_date + "-" + String(r.location).replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "") + ".csv";
+        document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(url); a.remove(); }, 1000);
+      };
+    }, function () { renderStockTake("Could not load that stock take.", "m-warn"); });
+  }
+  function wantsStockTake() { var q = new URLSearchParams(location.search); return q.get("stocktake") === "1" || /^stocktake\/?$/i.test(location.pathname.replace(/^\/+/, "")); }
 
   /* ---------- boot ---------- */
   function boot(authNote) {

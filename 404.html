@@ -10,6 +10,7 @@
   var m = p.match(/^(ENVSS-[A-Za-z]{3}-[A-Za-z0-9][A-Za-z0-9-]*)$/i);
   var q = new URLSearchParams(location.search);
   if (m) q.set("a", m[1].toUpperCase());
+  if (/^stocktake$/i.test(p)) q.set("stocktake", "1");
   location.replace("/" + (q.toString() ? "?" + q.toString() : "") + location.hash);
 })();
 </script></head>
