@@ -311,9 +311,31 @@
   var GPS_WHY = { denied: "No location (location permission denied)", unavailable: "No location (GPS unavailable)", timeout: "No location (no GPS fix in time)", pending: "Location pending…" };
   function whoOf(e) { return e.scanned_by_name || e.scanned_by_email || "Unknown"; }
   function evLabel(t) { return t === "scan" ? "Scanned / opened" : String(t || "").replace(/_/g, " "); }
+  /* Known-site tagging (display only). Distance from the recorded point to each configured site (haversine);
+     the nearest site within its radius wins. GPS accuracy is not added to or taken from the radius: the 75 m rule
+     is applied to the recorded point, and the reported accuracy is still shown so a poor fix can be judged. */
+  function distM(la1, ln1, la2, ln2) {
+    var R = 6371008.8, r = Math.PI / 180, dla = (la2 - la1) * r, dln = (ln2 - ln1) * r;
+    var h = Math.sin(dla / 2) * Math.sin(dla / 2) + Math.cos(la1 * r) * Math.cos(la2 * r) * Math.sin(dln / 2) * Math.sin(dln / 2);
+    return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+  }
+  function siteOf(e) {
+    var la = Number(e.lat), ln = Number(e.lng), best = null, bd = Infinity;
+    if (e.lat == null || e.lng == null || !isFinite(la) || !isFinite(ln)) return null;
+    (Array.isArray(C.knownSites) ? C.knownSites : []).forEach(function (s) {
+      var sla = Number(s && s.lat), sln = Number(s && s.lng), rad = Number(s && s.radiusM != null ? s.radiusM : C.siteRadiusM);
+      if (!s || !s.name || !isFinite(sla) || !isFinite(sln) || !isFinite(rad) || rad <= 0) return;
+      var d = distM(la, ln, sla, sln);
+      if (d <= rad && d < bd) { best = s; bd = d; }
+    });
+    return best;
+  }
   function whereOf(e) {
     var la = Number(e.lat), ln = Number(e.lng);
-    if (e.lat != null && e.lng != null && isFinite(la) && isFinite(ln)) return '<a href="https://www.google.com/maps/search/?api=1&amp;query=' + la + "," + ln + '" target="_blank" rel="noopener">' + la.toFixed(5) + ", " + ln.toFixed(5) + "</a>" + (e.gps_accuracy_m != null ? " (±" + Math.round(e.gps_accuracy_m) + " m)" : "");
+    if (e.lat != null && e.lng != null && isFinite(la) && isFinite(ln)) {
+      var site = siteOf(e), acc = e.gps_accuracy_m != null ? " (±" + Math.round(e.gps_accuracy_m) + " m)" : "";
+      return '<a href="https://www.google.com/maps/search/?api=1&amp;query=' + la + "," + ln + '" target="_blank" rel="noopener"' + (site ? ' title="' + la.toFixed(5) + ", " + ln.toFixed(5) + '"' : "") + ">" + (site ? "Tagged in at " + esc(site.name) : la.toFixed(5) + ", " + ln.toFixed(5)) + "</a>" + acc;
+    }
     return '<span style="color:#5b6b78">' + esc(GPS_WHY[e.gps_status] || "No location") + "</span>";
   }
   function seenHtml() {
