@@ -341,7 +341,7 @@
   function seenHtml() {
     var l = cur.last, hist = cur.hist || [], h = '<div class="card" id="lastseen"><b>Last seen</b>';
     if (!l) h += '<div style="color:#5b6b78">No scans recorded yet.</div>';
-    else h += row("When", esc(awst(l.scanned_at))) + row("Who", esc(whoOf(l))) + row("Action", esc(evLabel(l.event_type))) + row("Where", whereOf(l)) + row("Job", esc(l.job_number)) + row("Note", esc(l.note));
+    else h += row("When", esc(awst(l.scanned_at))) + row("Who", esc(whoOf(l))) + row("Action", esc(evLabel(l.event_type))) + row("Where", whereOf(l)) + row("Last scanned on Job", esc(l.job_number)) + row("Note", esc(l.note));
     h += "</div>";
     if (hist.length) {
       h += '<div class="card" id="history"><b>Recent scans</b><ol class="hist">';
@@ -611,7 +611,8 @@
         job_number: null, note: null, source: "eq_landing", photo_urls: [],
         payload: { ua: navigator.userAgent, app: "envss-eq/3", via: via || "scan", registry_hit: asset ? true : null,
           stock_take: { session_id: a.id, stock_date: a.stock_date, location: a.location } } };
-      var local = { asset_code: t.code, item_name: asset && asset.item_name || null, scanned_at: ev.scanned_at, scanned_by_name: ev.scanned_by_name, scanned_by_email: ev.scanned_by_email, via: via || "scan" };
+      var local = { asset_code: t.code, item_name: asset && asset.item_name || null, scanned_at: ev.scanned_at, scanned_by_name: ev.scanned_by_name, scanned_by_email: ev.scanned_by_email, via: via || "scan",
+        gps_status: ev.gps_status, lat: ev.lat, lng: ev.lng, gps_accuracy_m: ev.gps_accuracy_m };   /* kept on the phone copy so the session list can show the location */
       var p = stPend(); p.items.push({ sid: a.id, ev: ev, local: local });
       if (!lsSet(ST_PEND_KEY, p)) throw new Error("Phone storage full: could not save the stock take entry.");
       return stSync().then(function () { var still = stPend().items.some(function (x) { return x.ev.client_id === ev.client_id; }); return { status: "counted", session: a, synced: !still }; });
@@ -644,14 +645,25 @@
     holder.innerHTML = stBannerHtml(res);
   }
 
-  function stListHtml(items, pendingCodes) {
+  function stListHtml(items, pendingCodes, sid) {
     if (!items.length) return '<div style="color:#5b6b78">No items counted yet.</div>';
     var h = '<ol class="hist">';
     items.slice().sort(function (x, y) { return String(x.scanned_at).localeCompare(String(y.scanned_at)); }).forEach(function (it, i) {
       h += '<li><div><b>' + esc(it.asset_code) + "</b>" + (pendingCodes && pendingCodes[it.asset_code] ? ' <span class="badge b-warn">waiting to sync</span>' : "") + "</div>" +
-        (it.item_name ? '<div class="hm">' + esc(it.item_name) + "</div>" : "") + '<div class="hm">' + esc(awst(it.scanned_at)) + (it.via ? " · " + esc(it.via === "typed" ? "typed in" : it.via === "camera" ? "camera scan" : "QR / page open") : "") + "</div></li>";
+        (it.item_name ? '<div class="hm">' + esc(it.item_name) + "</div>" : "") + '<div class="hm">' + esc(awst(it.scanned_at)) + (it.via ? " · " + esc(it.via === "typed" ? "typed in" : it.via === "camera" ? "camera scan" : "QR / page open") : "") + "</div>" + stWhereOf(sid, it) + "</li>";
     });
     return h + "</ol>";
+  }
+  /* Location line for a stock take entry: same known-site tagging as the asset page. Entries saved on the phone before this
+     change have no GPS in the local copy; for those still waiting to sync, take it from the queued event. Nothing stored is changed. */
+  function stWhereOf(sid, it) {
+    var e = it;
+    if (e.lat == null && !e.gps_status) {
+      var q = stPend().items.filter(function (x) { return x.sid === sid && x.ev.asset_code === it.asset_code; })[0];
+      if (q) e = q.ev;
+    }
+    if (e.lat == null && !e.gps_status) return "";
+    return '<div class="hm">' + whereOf(e) + (e.job_number ? " · Last scanned on Job " + esc(e.job_number) : "") + "</div>";
   }
   function stPendingCodes(sid) { var o = {}; stPend().items.forEach(function (it) { if (it.sid === sid) o[it.ev.asset_code] = true; }); return o; }
 
@@ -686,7 +698,7 @@
       h += '<div class="card"><b>Add an item</b><br><label>Type or paste the asset code</label><input type="text" id="stcode" autocapitalize="characters" autocomplete="off" placeholder="ENVSS-XXX-12345"><button id="stadd">Add to stock take</button>' +
         '<div id="stscanbox"></div><button id="stcam" class="sec">Scan with camera (stay on this page)</button>' +
         '<div class="hm">Or scan labels with the phone camera app: each asset page that opens is counted while this session is running.</div></div>';
-      h += '<div class="card" id="stitems"><b>Items in this session</b><div id="stitemlist">' + stListHtml(stItemsLocal(a.id), stPendingCodes(a.id)) + "</div></div>";
+      h += '<div class="card" id="stitems"><b>Items in this session</b><div id="stitemlist">' + stListHtml(stItemsLocal(a.id), stPendingCodes(a.id), a.id) + "</div></div>";
       h += '<button id="stend">End stock take</button>';
     } else {
       var locs = ST_PRESETS.concat(lsGet(ST_LOCS_KEY, []).filter(function (x) { return ST_PRESETS.indexOf(x) < 0; }));
@@ -730,7 +742,7 @@
   }
   function stRefreshItems(sid) {
     var l = document.getElementById("stitemlist"), c = document.getElementById("stcount");
-    if (l) l.innerHTML = stListHtml(stItemsLocal(sid), stPendingCodes(sid));
+    if (l) l.innerHTML = stListHtml(stItemsLocal(sid), stPendingCodes(sid), sid);
     if (c) c.textContent = stItemsLocal(sid).length;
   }
   function stLoadPast() {
@@ -760,7 +772,7 @@
       stPend().items.forEach(function (it) { if (it.sid === sid && !items.some(function (x) { return x.asset_code === it.ev.asset_code; })) items.push(Object.assign({}, it.local, { _pending: true })); });
       var h = '<div class="card" id="stsess"><b>Stock take ' + esc(dateAu(r.stock_date)) + " · " + esc(r.location) + "</b>" + row("Date", esc(dateAu(r.stock_date))) + row("Location", esc(r.location)) +
         row("By", esc(r.started_by_name || r.started_by_email)) + row("Started", esc(awst(r.started_at))) + row("Ended", r.ended_at ? esc(awst(r.ended_at)) : "Not ended") + row("Items counted", String(items.length)) + "</div>";
-      h += '<div class="card" id="stsessitems"><b>Items</b>' + (items.length ? '<ol class="hist">' + items.map(function (it) { return "<li><div><b>" + esc(it.asset_code) + "</b>" + (it._pending ? ' <span class="badge b-warn">waiting to sync</span>' : "") + '</div><div class="hm">' + esc(awst(it.scanned_at)) + " · " + esc(it.scanned_by_name || it.scanned_by_email || "") + "</div></li>"; }).join("") + "</ol>" : '<div style="color:#5b6b78">No items counted.</div>') + "</div>";
+      h += '<div class="card" id="stsessitems"><b>Items</b>' + (items.length ? '<ol class="hist">' + items.map(function (it) { return "<li><div><b>" + esc(it.asset_code) + "</b>" + (it._pending ? ' <span class="badge b-warn">waiting to sync</span>' : "") + '</div><div class="hm">' + esc(awst(it.scanned_at)) + " · " + esc(it.scanned_by_name || it.scanned_by_email || "") + "</div>" + stWhereOf(sid, it) + "</li>"; }).join("") + "</ol>" : '<div style="color:#5b6b78">No items counted.</div>') + "</div>";
       h += '<button id="stcsv">Download CSV</button><button class="sec" id="stback">Back to stock take</button>';
       APP.innerHTML = h;
       document.getElementById("stback").onclick = function () { renderStockTake(); };
