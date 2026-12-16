@@ -661,7 +661,7 @@
     if (a) {
       h += '<div class="card" id="stactive" style="border-color:#0b4f6c"><b>Stock take in progress</b>' + row("Date", esc(dateAu(a.stock_date))) + row("Location", esc(a.location)) +
         row("By", esc(s.user.name || s.user.email)) + row("Started", esc(awst(a.started_at))) + '<div class="row"><span>Items counted</span><span id="stcount">' + stItemsLocal(a.id).length + "</span></div></div>";
-      h += '<div class="card"><b>Add an item</b><label>Type or paste the asset code</label><input type="text" id="stcode" autocapitalize="characters" autocomplete="off" placeholder="ENVSS-XXX-12345"><button id="stadd">Add to stock take</button>' +
+      h += '<div class="card"><b>Add an item</b><br><label>Type or paste the asset code</label><input type="text" id="stcode" autocapitalize="characters" autocomplete="off" placeholder="ENVSS-XXX-12345"><button id="stadd">Add to stock take</button>' +
         '<div id="stscanbox"></div><button id="stcam" class="sec">Scan with camera (stay on this page)</button>' +
         '<div class="hm">Or scan labels with the phone camera app: each asset page that opens is counted while this session is running.</div></div>';
       h += '<div class="card" id="stitems"><b>Items in this session</b><div id="stitemlist">' + stListHtml(stItemsLocal(a.id), stPendingCodes(a.id)) + "</div></div>";
