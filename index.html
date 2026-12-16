@@ -37,10 +37,27 @@ details.sec>.sb{padding:0 16px 14px}.bad{color:var(--bad);font-weight:700}
 .ft tr.meta td{padding:0 4px 6px;font-size:12px;color:var(--mut);border-bottom:1px solid var(--line)}.ft tr.miss td{background:#fbdcd9}.ft tr.miss td:last-child{color:var(--bad);font-weight:700}
 .hist{margin:6px 0 0;padding:0 0 0 20px}.hist li{padding:6px 0;border-top:1px solid var(--line);font-size:14px}.hist li:first-child{border-top:0}
 .hm{font-size:13px;color:var(--mut)}.it{font-weight:600;margin-top:6px}.iu{margin:6px 0;font-size:15px}
+
+.st-confirm{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:12px;margin:0 0 10px;font-weight:700;font-size:17px}
+.st-c-ok{background:#1b7f4b;color:#fff;animation:stpop .35s ease-out}
+.st-c-dup{background:#fdecc8;color:#7a4a00}.st-c-err{background:#fbdcd9;color:var(--bad)}
+.st-tick{flex:0 0 auto;width:38px;height:38px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:24px;font-weight:800;background:#fff;color:#1b7f4b}
+.st-c-ok .st-tick{animation:sttick .45s cubic-bezier(.2,1.4,.4,1)}
+.st-c-dup .st-tick{background:#fff;color:#7a4a00}.st-c-err .st-tick{background:#fff;color:var(--bad)}
+#stbanner.st-counted{border:3px solid #1b7f4b;background:#dff3e7}#stbanner.st-dup{border-color:#b26a00;background:#fff8ea}#stbanner.st-err{border-color:var(--bad);background:#fbdcd9}
+#stbanner .st-confirm{font-size:20px}
+li.st-manualrow{background:#fff6e0;border-left:4px solid #b26a00;padding-left:8px;border-radius:6px}
+li.st-flash{animation:stflash 1.8s ease-out}
+@keyframes stflash{0%,45%{background:#1b7f4b;color:#fff}46%{color:inherit}100%{background:transparent}}
+li.st-flash .hm,li.st-flash .hm a{animation:stflashsub 1.8s ease-out}
+@keyframes stflashsub{0%,45%{color:#eafaf0}46%,100%{color:var(--mut)}}
+@keyframes stpop{0%{transform:scale(.92);opacity:.2}100%{transform:scale(1);opacity:1}}
+@keyframes sttick{0%{transform:scale(0) rotate(-30deg)}100%{transform:scale(1) rotate(0)}}
+@media (prefers-reduced-motion:reduce){.st-confirm,.st-tick,li.st-flash{animation:none}}
 </style></head>
 <body>
 <header><b>ENVSS Equipment</b><span class="hr"><a href="/" id="homelink" hidden>Home</a><small id="who"></small></span></header>
 <main id="app"><div class="card">Loading…</div></main>
-<script src="config.js?v=8"></script>
-<script src="app.js?v=8"></script>
+<script src="config.js?v=9"></script>
+<script src="app.js?v=9"></script>
 </body></html>

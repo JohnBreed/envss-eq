@@ -295,7 +295,7 @@
   function stockTakeOnOpen(t) {
     if (!stActive()) return;
     stPaintBanner(null);
-    stockTakeRecord(t, "scan").then(function (res) { if (cur.target && cur.target.code === t.code) stPaintBanner(res); }, function (e) { if (cur.target && cur.target.code === t.code) stPaintBanner({ status: "error", error: e.message || e }); });
+    stockTakeRecord(t, "scan").then(function (res) { if (res.status === "counted") lsSet(ST_FLASH_KEY, { code: t.code, sid: res.session.id }); if (cur.target && cur.target.code === t.code) stPaintBanner(res); }, function (e) { if (cur.target && cur.target.code === t.code) stPaintBanner({ status: "error", error: e.message || e }); });
   }
   function paintStaff(msg) {
     var t = cur.target, a = cur.asset, p = cur.pump, l = cur.last, h = "";
@@ -758,8 +758,8 @@
         gps_status: g.gps_status, lat: g.lat, lng: g.lng, gps_accuracy_m: g.gps_accuracy_m, gps_fix_at: g.gps_fix_at,
         job_number: null, note: null, source: "eq_landing", photo_urls: [],
         payload: { ua: navigator.userAgent, app: "envss-eq/3", via: via || "scan", registry_hit: asset ? true : null,
-          stock_take: { session_id: a.id, stock_date: a.stock_date, location: a.location } } };
-      var local = { asset_code: t.code, item_name: asset && asset.item_name || null, scanned_at: ev.scanned_at, scanned_by_name: ev.scanned_by_name, scanned_by_email: ev.scanned_by_email, via: via || "scan",
+          stock_take: { session_id: a.id, stock_date: a.stock_date, location: a.location, entry: stIsManualVia(via || "scan") ? "manual" : "scanned" } } };
+      var local = { asset_code: t.code, item_name: asset && asset.item_name || null, scanned_at: ev.scanned_at, scanned_by_name: ev.scanned_by_name, scanned_by_email: ev.scanned_by_email, via: via || "scan", entry: stIsManualVia(via || "scan") ? "manual" : "scanned",
         gps_status: ev.gps_status, lat: ev.lat, lng: ev.lng, gps_accuracy_m: ev.gps_accuracy_m };   /* kept on the phone copy so the session list can show the location */
       var p = stPend(); p.items.push({ sid: a.id, ev: ev, local: local });
       if (!lsSet(ST_PEND_KEY, p)) throw new Error("Phone storage full: could not save the stock take entry.");
@@ -782,9 +782,12 @@
   }
   function stBannerHtml(res) {
     var a = stActive(); if (!a) return "";
-    var state = !res ? "Checking…" : res.status === "counted" ? (res.synced ? "Counted in this stock take." : "Counted (saved on this phone, will sync).") : res.status === "duplicate" ? "Already counted in this stock take (not counted twice)." : "Not counted: " + (res.error || "error");
-    return '<div class="card" id="stbanner" style="border-color:#0b4f6c;background:#e5f1f7"><b>Stock take in progress</b>' +
-      row("Stock take", esc(dateAu(a.stock_date)) + " · " + esc(a.location)) + '<div id="ststate" style="margin:6px 0">' + esc(state) + "</div>" +
+    var cls = !res ? "" : res.status === "counted" ? " st-counted" : res.status === "duplicate" ? " st-dup" : " st-err";
+    var state = !res ? "Checking…" : res.status === "counted" ? stConfirmHtml("SCANNED IN" + (res.synced ? "" : " (saved on this phone, will sync)")) :
+      res.status === "duplicate" ? '<div class="st-confirm st-c-dup"><span class="st-tick" aria-hidden="true">✓</span><span>Already scanned in to this stock take (not counted twice).</span></div>' :
+      '<div class="st-confirm st-c-err"><span class="st-tick" aria-hidden="true">!</span><span>' + esc("Not counted: " + (res.error || "error")) + "</span></div>";
+    return '<div class="card' + cls + '" id="stbanner"' + (cls ? "" : ' style="border-color:#0b4f6c;background:#e5f1f7"') + '><b>Stock take in progress</b>' +
+      row("Stock take", esc(dateAu(a.stock_date)) + " · " + esc(a.location)) + '<div id="ststate" style="margin:6px 0">' + state + "</div>" +
       '<a class="btn" href="/?stocktake=1">Back to stock take (next item / end)</a></div>';
   }
   function stPaintBanner(res) {
@@ -797,8 +800,8 @@
     if (!items.length) return '<div style="color:#5b6b78">No items counted yet.</div>';
     var h = '<ol class="hist">';
     items.slice().sort(function (x, y) { return String(x.scanned_at).localeCompare(String(y.scanned_at)); }).forEach(function (it, i) {
-      h += '<li><div><b>' + esc(it.asset_code) + "</b>" + (pendingCodes && pendingCodes[it.asset_code] ? ' <span class="badge b-warn">waiting to sync</span>' : "") + "</div>" +
-        (it.item_name ? '<div class="hm">' + esc(it.item_name) + "</div>" : "") + '<div class="hm">' + esc(awst(it.scanned_at)) + (it.via ? " · " + esc(it.via === "typed" ? "typed in" : it.via === "camera" ? "camera scan" : "QR / page open") : "") + "</div>" + stWhereOf(sid, it) + "</li>";
+      h += '<li data-code="' + esc(it.asset_code) + '"' + (stIsManual(it) ? ' class="st-manualrow"' : "") + (stFlashCode && stFlashCode === it.asset_code ? ' data-flash="1"' : "") + '><div><b>' + esc(it.asset_code) + "</b>" + stStatusHtml(it) + (pendingCodes && pendingCodes[it.asset_code] ? ' <span class="badge b-warn">waiting to sync</span>' : "") + "</div>" +
+        (it.item_name ? '<div class="hm">' + esc(it.item_name) + "</div>" : "") + '<div class="hm">' + esc(awst(it.scanned_at)) + (it.via ? " · " + esc(it.via === "typed" ? "typed in" : it.via === "camera" ? "camera scan" : it.via === "manual" ? "marked manually" : "QR / page open") : "") + "</div>" + stWhereOf(sid, it) + "</li>";
     });
     return h + "</ol>";
   }
@@ -812,6 +815,22 @@
     }
     if (e.lat == null && !e.gps_status) return "";
     return '<div class="hm">' + whereOf(e) + (e.job_number ? " · Last scanned on Job " + esc(e.job_number) : "") + "</div>";
+  }
+  /* Manual vs scanned (16 Dec 2026): an item typed in ("Add to stock take" / Enter) or added with "Mark scanned in manually"
+     was not read by a QR scanner, so it is recorded as manual: payload.via stays "typed"/"manual" and
+     payload.stock_take.entry = "manual". Camera scans and QR labels that open the asset page are "scanned". */
+  function stIsManualVia(via) { return via === "typed" || via === "manual"; }
+  function stIsManual(it) { return !!it && (it.entry === "manual" || (it.entry !== "scanned" && stIsManualVia(it.via))); }
+  function stStatusHtml(it) {
+    return ' <span class="badge b-ok st-in">✓ Scanned in</span>' + (stIsManual(it) ? ' <span class="badge b-warn st-manual">✎ Entered manually' + (it.via === "typed" ? " (typed in)" : "") + "</span>" : "");
+  }
+  function stManualSummary(items) {
+    var m = items.filter(stIsManual); if (!m.length) return "";
+    return '<div class="msg m-warn st-manualsum" style="margin-top:8px">' + m.length + " item" + (m.length === 1 ? "" : "s") + " entered manually (not scanned): " + esc(m.map(function (x) { return x.asset_code; }).join(", ")) + "</div>";
+  }
+  var stFlashCode = null;   /* row to flash green on the next list draw */
+  function stConfirmHtml(text, cls) {
+    return '<div class="st-confirm ' + (cls || "st-c-ok") + '"><span class="st-tick" aria-hidden="true">' + (cls ? "!" : "✓") + '</span><span>' + esc(text) + "</span></div>";
   }
   function stPendingCodes(sid) { var o = {}; stPend().items.forEach(function (it) { if (it.sid === sid) o[it.ev.asset_code] = true; }); return o; }
 
@@ -845,9 +864,12 @@
       h += '<div class="card" id="stactive" style="border-color:#0b4f6c"><b>Stock take in progress</b>' + row("Date", esc(dateAu(a.stock_date))) + row("Location", esc(a.location)) +
         row("By", esc(s.user.name || s.user.email)) + row("Started", esc(awst(a.started_at))) + '<div class="row"><span>Items counted</span><span id="stcount">' + stItemsLocal(a.id).length + "</span></div></div>";
       h += '<div class="card"><b>Add an item</b><br><label>Type or paste the asset code</label><input type="text" id="stcode" autocapitalize="characters" autocomplete="off" placeholder="ENVSS-XXX-12345"><button id="stadd">Add to stock take</button>' +
+        '<button id="stmanual" class="sec st-manualbtn">✓ Mark scanned in manually (QR will not scan)</button><div class="hm" style="margin:-4px 0 8px">Type the asset code above, then tap this if the QR label will not scan. Manually entered items are flagged in the list.</div>' +
         '<div id="stscanbox"></div><button id="stcam" class="sec">Scan with camera (stay on this page)</button>' +
         '<div class="hm">Or scan labels with the phone camera app: each asset page that opens is counted while this session is running.</div></div>';
-      h += '<div class="card" id="stitems"><b>Items in this session</b><div id="stitemlist">' + stListHtml(stItemsLocal(a.id), stPendingCodes(a.id), a.id) + "</div></div>";
+      var fl = lsGet(ST_FLASH_KEY, null); lsDel(ST_FLASH_KEY);
+      if (fl && fl.sid === a.id && !msg) { stFlashCode = fl.code; msg = null; }
+      h += '<div class="card" id="stitems"><b>Items in this session</b><div id="stmanualsum">' + stManualSummary(stItemsLocal(a.id)) + '</div><div id="stitemlist">' + stListHtml(stItemsLocal(a.id), stPendingCodes(a.id), a.id) + "</div></div>";
       h += '<button id="stend">End stock take</button>';
     } else {
       var locs = ST_PRESETS.concat(lsGet(ST_LOCS_KEY, []).filter(function (x) { return ST_PRESETS.indexOf(x) < 0; }));
@@ -862,13 +884,17 @@
     if (a) {
       var add = function (t, via) {
         stockTakeRecord(t, via).then(function (res) {
-          var m = document.getElementById("stmsg");
-          if (m) m.innerHTML = '<div class="msg ' + (res.status === "counted" ? "m-ok" : "m-warn") + '">' + esc(t.code + (res.status === "counted" ? (res.synced ? " counted." : " counted (saved on this phone, will sync).") : res.status === "duplicate" ? " already counted in this session." : " not counted.")) + "</div>";
-          stRefreshItems(a.id);
+          var m = document.getElementById("stmsg"), man = stIsManualVia(via);
+          stFlashCode = res.status === "counted" ? t.code : null;
+          if (m) m.innerHTML = res.status === "counted" ? stConfirmHtml(t.code + (man ? " marked scanned in manually" : " scanned in") + (res.synced ? "" : " (saved on this phone, will sync)")) :
+            res.status === "duplicate" ? '<div class="st-confirm st-c-dup"><span class="st-tick" aria-hidden="true">✓</span><span>' + esc(t.code + " already scanned in to this session.") + "</span></div>" :
+            stConfirmHtml(t.code + " not counted.", "st-c-err");
+          stRefreshItems(a.id); stFlashCode = null;
         }, function (e) { alert(e.message || e); });
       };
       var typed = function () { var v = document.getElementById("stcode").value, t = parseCode(v); if (!t) { alert("That does not look like an ENVSS asset code (ENVSS-XXX-…)."); return; } document.getElementById("stcode").value = ""; add(t, "typed"); };
       document.getElementById("stadd").onclick = typed;
+      document.getElementById("stmanual").onclick = function () { var v = document.getElementById("stcode").value, t = parseCode(v); if (!t) { alert("Type the asset code (ENVSS-XXX-…) first, then tap Mark scanned in manually."); return; } document.getElementById("stcode").value = ""; add(t, "manual"); };
       document.getElementById("stcode").onkeydown = function (e) { if (e.key === "Enter") typed(); };
       document.getElementById("stcam").onclick = function () { if (stScanStream) { stStopCam(); document.getElementById("stscanbox").innerHTML = ""; this.textContent = "Scan with camera (stay on this page)"; } else { this.textContent = "Stop camera"; stStartCam(function (t) { add(t, "camera"); }); } };
       document.getElementById("stend").onclick = function () {
@@ -889,12 +915,24 @@
     document.getElementById("sthome").onclick = function () { stStopCam(); try { history.pushState(null, "", "/"); } catch (e) {} renderStaff(); };
     stLoadPast();
     staleDecorateStockTake();
+    if (a && stFlashCode) {
+      var fc = stFlashCode, fm = stItemsLocal(a.id).filter(function (x) { return x.asset_code === fc; })[0], mb = document.getElementById("stmsg");
+      if (fm && mb && !mb.innerHTML) mb.innerHTML = stConfirmHtml(fc + " scanned in");
+      stFlashRows(); stFlashCode = null;
+    }
   }
   function stRefreshItems(sid) {
     var l = document.getElementById("stitemlist"), c = document.getElementById("stcount");
     if (l) l.innerHTML = stListHtml(stItemsLocal(sid), stPendingCodes(sid), sid);
+    var ms = document.getElementById("stmanualsum"); if (ms) ms.innerHTML = stManualSummary(stItemsLocal(sid));
     staleDecorateStockTake();
+    stFlashRows();
     if (c) c.textContent = stItemsLocal(sid).length;
+  }
+  /* Phone-camera QR scans land on the asset page; remember the counted code so its row flashes when the session list is opened. */
+  var ST_FLASH_KEY = "envss-eq-stocktake-flash-v1";
+  function stFlashRows() {
+    document.querySelectorAll('#stitemlist li[data-flash="1"]').forEach(function (li) { li.classList.remove("st-flash"); void li.offsetWidth; li.classList.add("st-flash"); li.removeAttribute("data-flash"); try { li.scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch (e) {} });
   }
   function stLoadPast() {
     var box = document.getElementById("stpastlist"); if (!box) return;
@@ -922,15 +960,15 @@
       var items = rr[1] || [];
       stPend().items.forEach(function (it) { if (it.sid === sid && !items.some(function (x) { return x.asset_code === it.ev.asset_code; })) items.push(Object.assign({}, it.local, { _pending: true })); });
       var h = '<div class="card" id="stsess"><b>Stock take ' + esc(dateAu(r.stock_date)) + " · " + esc(r.location) + "</b>" + row("Date", esc(dateAu(r.stock_date))) + row("Location", esc(r.location)) +
-        row("By", esc(r.started_by_name || r.started_by_email)) + row("Started", esc(awst(r.started_at))) + row("Ended", r.ended_at ? esc(awst(r.ended_at)) : "Not ended") + row("Items counted", String(items.length)) + "</div>";
-      h += '<div class="card" id="stsessitems"><b>Items</b>' + (items.length ? '<ol class="hist">' + items.map(function (it) { return "<li><div><b>" + esc(it.asset_code) + "</b>" + (it._pending ? ' <span class="badge b-warn">waiting to sync</span>' : "") + '</div><div class="hm">' + esc(awst(it.scanned_at)) + " · " + esc(it.scanned_by_name || it.scanned_by_email || "") + "</div>" + stWhereOf(sid, it) + "</li>"; }).join("") + "</ol>" : '<div style="color:#5b6b78">No items counted.</div>') + "</div>";
+        row("By", esc(r.started_by_name || r.started_by_email)) + row("Started", esc(awst(r.started_at))) + row("Ended", r.ended_at ? esc(awst(r.ended_at)) : "Not ended") + row("Items counted", String(items.length)) + stManualSummary(items) + "</div>";
+      h += '<div class="card" id="stsessitems"><b>Items</b>' + (items.length ? '<ol class="hist">' + items.map(function (it) { return "<li" + (stIsManual(it) ? ' class="st-manualrow"' : "") + "><div><b>" + esc(it.asset_code) + "</b>" + stStatusHtml(it) + (it._pending ? ' <span class="badge b-warn">waiting to sync</span>' : "") + '</div><div class="hm">' + esc(awst(it.scanned_at)) + " · " + esc(it.scanned_by_name || it.scanned_by_email || "") + "</div>" + stWhereOf(sid, it) + "</li>"; }).join("") + "</ol>" : '<div style="color:#5b6b78">No items counted.</div>') + "</div>";
       h += '<button id="stcsv">Download CSV</button><button class="sec" id="stback">Back to stock take</button>';
       APP.innerHTML = h;
       document.getElementById("stback").onclick = function () { renderStockTake(); };
       staleDecorateStockTake();
       document.getElementById("stcsv").onclick = function () {
-        var lines = [["session_id", "stock_date", "location", "session_by", "asset_code", "scanned_at_utc", "scanned_at_awst", "scanned_by", "scanned_by_email", "gps_status", "lat", "lng", "gps_accuracy_m", "entered_via"].map(stCsv).join(",")];
-        items.forEach(function (it) { lines.push([sid, r.stock_date, r.location, r.started_by_name || r.started_by_email, it.asset_code, it.scanned_at, awst(it.scanned_at), it.scanned_by_name || "", it.scanned_by_email || "", it.gps_status || "", it.lat == null ? "" : it.lat, it.lng == null ? "" : it.lng, it.gps_accuracy_m == null ? "" : it.gps_accuracy_m, it.via || ""].map(stCsv).join(",")); });
+        var lines = [["session_id", "stock_date", "location", "session_by", "asset_code", "scanned_at_utc", "scanned_at_awst", "scanned_by", "scanned_by_email", "gps_status", "lat", "lng", "gps_accuracy_m", "entered_via", "entry_method"].map(stCsv).join(",")];
+        items.forEach(function (it) { lines.push([sid, r.stock_date, r.location, r.started_by_name || r.started_by_email, it.asset_code, it.scanned_at, awst(it.scanned_at), it.scanned_by_name || "", it.scanned_by_email || "", it.gps_status || "", it.lat == null ? "" : it.lat, it.lng == null ? "" : it.lng, it.gps_accuracy_m == null ? "" : it.gps_accuracy_m, it.via || "", stIsManual(it) ? "manual" : "scanned"].map(stCsv).join(",")); });
         var blob = new Blob(["\ufeff" + lines.join("\r\n") + "\r\n"], { type: "text/csv;charset=utf-8" }), url = URL.createObjectURL(blob), a = document.createElement("a");
         a.href = url; a.download = "stock-take-" + r.stock_date + "-" + String(r.location).replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "") + ".csv";
         document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(url); a.remove(); }, 1000);
