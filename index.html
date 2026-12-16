@@ -27,12 +27,19 @@ label{font-size:14px;color:var(--mut)}
 .gps{font-size:13px;color:var(--mut)}
 video{width:100%;border-radius:12px;background:#000}
 .thumbs img{height:64px;border-radius:8px;margin:0 6px 6px 0}
+details.sec{padding:0}details.sec>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:10px;padding:14px 16px;font-weight:700}details.sec>summary::-webkit-details-marker{display:none}
+details.sec .st{flex:0 0 auto}details.sec .sh{flex:1 1 auto;font-weight:400;font-size:13px;color:var(--mut);text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+details.sec .chev{flex:0 0 auto;width:9px;height:9px;border-right:2px solid var(--mut);border-bottom:2px solid var(--mut);transform:rotate(45deg);transition:transform .15s;margin:0 2px 3px 0}details.sec[open] .chev{transform:rotate(-135deg);margin:3px 2px 0 0}
+details.sec>.sb{padding:0 16px 14px}.bad{color:var(--bad);font-weight:700}
+.sub{padding:8px 0;border-top:1px solid var(--line)}.sub:first-child{border-top:0;padding-top:0}
+.tw{overflow-x:auto}.ft{width:100%;border-collapse:collapse;font-size:14px}.ft th{text-align:left;font-size:12px;color:var(--mut);font-weight:600;padding:4px}.ft td{padding:5px 4px;vertical-align:top}
+.ft tr.meta td{padding:0 4px 6px;font-size:12px;color:var(--mut);border-bottom:1px solid var(--line)}.ft tr.miss td{background:#fbdcd9}.ft tr.miss td:last-child{color:var(--bad);font-weight:700}
 .hist{margin:6px 0 0;padding:0 0 0 20px}.hist li{padding:6px 0;border-top:1px solid var(--line);font-size:14px}.hist li:first-child{border-top:0}
 .hm{font-size:13px;color:var(--mut)}.it{font-weight:600;margin-top:6px}.iu{margin:6px 0;font-size:15px}
 </style></head>
 <body>
 <header><b>ENVSS Equipment</b><small id="who"></small></header>
 <main id="app"><div class="card">Loading…</div></main>
-<script src="config.js?v=5"></script>
-<script src="app.js?v=5"></script>
+<script src="config.js?v=6"></script>
+<script src="app.js?v=6"></script>
 </body></html>

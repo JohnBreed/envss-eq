@@ -158,6 +158,7 @@
   }
   function go(raw) {
     var t = parseCode(raw); if (!t) return false;
+    openSecs = {};
     urlTarget = t; try { history.pushState(null, "", "/" + t.code); } catch (e) {} renderStaff(); return true;
   }
 
@@ -210,6 +211,8 @@
   var cur = { target: null, asset: null, pump: null, last: null, hist: [], info: null, regMissing: false, offline: false, open: null, photos: {}, busy: false };
   var HIST_COLS = "event_type,scanned_at,scanned_by_name,scanned_by_email,gps_status,lat,lng,gps_accuracy_m,job_number,note";
   function histPath(code) { return "/rest/v1/equipment_scan_events?asset_code=eq." + encodeURIComponent(code) + "&select=" + HIST_COLS + "&event_type=neq.stock_take&order=scanned_at.desc,id.desc&limit=10"; }   /* stock takes are reviewed per session */
+  /* pumps: every non-stock-take scan of this pump (up to 500, newest first) so the latest scan AT THE OFFICE can be picked by GPS */
+  function officePath(code) { return "/rest/v1/equipment_scan_events?asset_code=eq." + encodeURIComponent(code) + "&select=" + HIST_COLS + "&event_type=neq.stock_take&order=scanned_at.desc,id.desc&limit=500"; }
   /* "What it's used for": first row whose item_match regex fits the item name (lowest sort_order), else the category default */
   function pickInfo(rows, asset) {
     var name = (asset && asset.item_name) || "", def = null;
@@ -250,6 +253,9 @@
       if (t.prefix !== "PMP") return;
       var q = out.asset && out.asset.podio_item_id ? "podio_item_id=eq." + out.asset.podio_item_id : "serial=eq." + encodeURIComponent(t.serial);
       return getRows("/rest/v1/v_field_pumps?" + q + "&select=*&limit=1").then(function (r) { out.pump = r[0] || null; }, function (e) { if (!e.missing) throw e; });
+    }).then(function () {
+      if (t.prefix !== "PMP") return;
+      return loadPumpHistory(t, out);
     }).then(function () { c[t.code] = { at: Date.now(), d: out }; lsSet(CACHE_KEY, c); return out; }, function (e) {
       if (e.auth) throw e;
       if (c[t.code]) { var o = c[t.code].d; o.offline = true; o.cachedAt = c[t.code].at; return o; }
@@ -273,6 +279,7 @@
     startGps(); flushQueue(); stSync();
     var t = urlTarget;
     if (!t && wantsStockTake()) return renderStockTake(msg);
+    openSecs = {};   /* fresh page open: every section starts collapsed */
     if (!t) return renderStaffHome(msg);
     cur = { target: t, asset: null, pump: null, last: null, regMissing: false, offline: false, open: null, photos: {}, busy: false };
     APP.innerHTML = '<div class="card">Loading ' + esc(t.code) + "…</div>";
@@ -301,12 +308,13 @@
     if (p) h += row("Make / model", esc([p.make, p.model].filter(Boolean).join(" "))) + row("Calibration", esc(p.status)) + row("Cal due", p.calibration_due ? esc(dateAu(p.calibration_due)) + calBadge(p.calibration_due) : "") + row("Condition", esc(p.condition));
     h += "</div>";
     h += infoHtml();
+    if (t.prefix === "PMP") h += '<div id="phist">' + pumpHistHtml() + "</div>";
     h += '<div id="seen">' + seenHtml() + "</div>";
     h += '<div class="gps" id="gps" style="margin:0 0 10px"></div><div id="panel"></div><div class="grid" id="menu">';
     menuFor(t).forEach(function (id) { h += '<button data-act="' + id + '">' + esc(ACT[id].label) + "</button>"; });
     h += '<button class="sec" data-home="1">' + (stActive() ? "Back to stock take / next item" : "Scan another item") + "</button></div>";
     var q = lsGet(QUEUE_KEY, []); if (q.length) h += '<div class="msg m-info">' + q.length + " scan(s) waiting to sync.</div>";
-    APP.innerHTML = h; paintGps(); bindMenu();
+    APP.innerHTML = h; paintGps(); bindMenu(); restoreOpen();
   }
   var GPS_WHY = { denied: "No location (location permission denied)", unavailable: "No location (GPS unavailable)", timeout: "No location (no GPS fix in time)", pending: "Location pending…" };
   function whoOf(e) { return e.scanned_by_name || e.scanned_by_email || "Unknown"; }
@@ -339,24 +347,155 @@
     return '<span style="color:#5b6b78">' + esc(GPS_WHY[e.gps_status] || "No location") + "</span>";
   }
   function seenHtml() {
-    var l = cur.last, hist = cur.hist || [], h = '<div class="card" id="lastseen"><b>Last seen</b>';
+    var l = cur.last, hist = cur.hist || [], h = secOpen("lastseen", "Last seen", l ? esc(awst(l.scanned_at)) : "No scans yet");
     if (!l) h += '<div style="color:#5b6b78">No scans recorded yet.</div>';
     else h += row("When", esc(awst(l.scanned_at))) + row("Who", esc(whoOf(l))) + row("Action", esc(evLabel(l.event_type))) + row("Where", whereOf(l)) + row("Last scanned on Job", esc(l.job_number)) + row("Note", esc(l.note));
-    h += "</div>";
+    h += "</div></details>";
     if (hist.length) {
-      h += '<div class="card" id="history"><b>Recent scans</b><ol class="hist">';
+      h += secOpen("history", "Recent scans", hist.length + (hist.length === 1 ? " scan" : " scans")) + '<ol class="hist">';
       hist.slice(0, 10).forEach(function (e) { h += "<li><div><b>" + esc(whoOf(e)) + "</b> · " + esc(awst(e.scanned_at)) + '</div><div class="hm">' + esc(evLabel(e.event_type)) + (e.job_number ? " · Job " + esc(e.job_number) : "") + " · " + whereOf(e) + "</div></li>"; });
-      h += "</ol></div>";
+      h += "</ol></details>";
     }
     return h;
   }
-  function repaintSeen() { var el = document.getElementById("seen"); if (el) el.innerHTML = seenHtml(); }
+  function repaintSeen() {
+    var el = document.getElementById("seen"); if (!el) return; noteOpen(); el.innerHTML = seenHtml();
+    var ph = document.getElementById("phist"); if (ph && cur.target && cur.target.prefix === "PMP") ph.innerHTML = pumpHistHtml();
+    restoreOpen();
+  }
+  /* ---------- collapsible sections: every detail block starts collapsed on each fresh page open ----------
+     Open/closed state lives only in memory for this page view (never stored), and survives in-page repaints
+     (late GPS, save) so a section the user opened does not snap shut. */
+  var openSecs = {};
+  function secOpen(id, title, hint) {
+    return '<details class="card sec" id="' + id + '"><summary><span class="st">' + esc(title) + "</span>" + (hint ? '<span class="sh">' + hint + "</span>" : "") + '<span class="chev" aria-hidden="true"></span></summary><div class="sb">';
+  }
+  function noteOpen() { document.querySelectorAll("details.sec").forEach(function (d) { if (d.open) openSecs[d.id] = true; else delete openSecs[d.id]; }); }
+  function restoreOpen() {
+    document.querySelectorAll("details.sec").forEach(function (d) {
+      d.open = !!openSecs[d.id];
+      if (!d.getAttribute("data-wired")) { d.setAttribute("data-wired", "1"); d.addEventListener("toggle", function () { if (d.open) openSecs[d.id] = true; else delete openSecs[d.id]; }); }
+    });
+  }
   function infoHtml() {
     var i = cur.info; if (!i || !i.used_for) return "";
-    var h = '<div class="card" id="usedfor"><b>What it\'s used for</b>' + (i.title ? '<div class="it">' + esc(i.title) + "</div>" : "") + '<p class="iu">' + esc(i.used_for) + "</p>";
+    var h = secOpen("usedfor", "What it's used for", i.title ? esc(i.title) : "") + (i.title ? '<div class="it">' + esc(i.title) + "</div>" : "") + '<p class="iu">' + esc(i.used_for) + "</p>";
     if (i.typical_methods) h += '<div class="hm"><b>Typical methods:</b> ' + esc(i.typical_methods) + "</div>";
     if (i.notes) h += '<div class="hm" style="margin-top:4px"><b>Notes:</b> ' + esc(i.notes) + "</div>";
-    return h + "</div>";
+    return h + "</div></details>";
+  }
+
+
+  /* ---------- pump history (PMP pages only): latest scan at the office + Field App usage with flow rates ----------
+     READ ONLY: only GET requests. Nothing here writes scans, statuses, Field App records or stock take rows. */
+  /* "At the office" = the scan's GPS is tagged to the known site "office" (10 Bermondsey St, West Leederville, 75 m),
+     using the same known-site rule as the scan log / Last seen display (config.js knownSites). Stock take rows never count. */
+  function officeSite() {
+    var ks = Array.isArray(C.knownSites) ? C.knownSites : [];
+    for (var i = 0; i < ks.length; i++) if (ks[i] && /office/i.test(String(ks[i].name || ""))) return ks[i];
+    return null;
+  }
+  function atOffice(e) {
+    if (!e || e.event_type === "stock_take" || e.lat == null || e.lng == null) return false;
+    var site = siteOf(e);
+    return !!(site && /office/i.test(String(site.name || "")));
+  }
+  /* Field App flow check, same rule as field.html flowCheck(): end flow vs this sample's own start (set) flow;
+     tolerance +/-10% for inhalable dust (INH), +/-5% otherwise. No start flow -> compared with the method default, soft note only. */
+  var METHOD_FLOW = { INH: [2.0, 10], WLD: [2.0, 10], RES: [2.2, 5], SIL: [2.2, 5], DP: [2.0, 5], ASB: [1.0, 5] };
+  function numOrNull(v) { if (v === null || v === undefined || String(v).trim() === "") return null; var n = Number(v); return isFinite(n) ? n : null; }
+  function flowEval(u) {
+    var code = String(u.contaminant || "").toUpperCase(), mf = METHOD_FLOW[code];
+    var tol = code === "INH" || code === "WLD" ? 10 : 5, start = numOrNull(u.start_flow), end = numOrNull(u.end_flow);
+    if (start != null && start !== 0) {
+      if (end == null) return { kind: "noend", tol: tol, set: start };
+      var pct = (end - start) / Math.abs(start) * 100;
+      return { kind: Math.abs(pct) <= tol + 1e-9 ? "ok" : "miss", tol: tol, set: start, pct: pct };
+    }
+    if (end != null && mf) return { kind: "nostart", tol: mf[1], set: mf[0], pct: (end - mf[0]) / mf[0] * 100 };
+    return { kind: "none" };
+  }
+  var TRAIN_SEL = "id,event_id,shift_date:payload->>shiftDate,start_at:payload->>startAt,end_at:payload->>endAt,start_flow:payload->>startFlow," +
+    "end_flow:payload->>endFlow,end_flow_basis:payload->>endFlowBasis,status:payload->>status,train_kind:payload->>trainKind,contaminant:payload->>contaminantId," +
+    "head:payload->>headId,sample_no:payload->>sampleNo,location:payload->>location,reject_code:payload->>rejectCode,reject_reason:payload->>rejectReason," +
+    "not_used_reason:payload->>notUsedReason,voided:payload->>voided,pump:payload->>pumpSerial";
+  function loadPumpHistory(t, out) {
+    out.office = null; out.usage = null; out.usageErr = false;
+    var serial = String((out.asset && out.asset.serial) || t.serial || "").trim().toUpperCase();
+    var jobs = [];
+    jobs.push(getRows(officePath(t.code)).then(function (r) {
+      out.officeScans = r || [];
+      out.office = out.officeScans.filter(atOffice)[0] || null;
+    }, function () { out.officeScans = null; }));
+    var trains = getRows("/rest/v1/envss_trains?select=" + encodeURIComponent(TRAIN_SEL) + "&payload->>pumpSerial=eq." + encodeURIComponent(serial) + "&limit=2000").then(function (rows) {
+      return (rows || []).filter(function (u) { return String(u.pump || "").trim().toUpperCase() === serial; });
+    });
+    jobs.push(trains.then(function (mine) {
+      var ids = mine.map(function (u) { return u.id; });
+      var evIds = []; mine.forEach(function (u) { if (u.event_id && evIds.indexOf(u.event_id) < 0) evIds.push(u.event_id); });
+      var inList = function (a) { return "(" + a.map(function (x) { return '"' + String(x).replace(/"/g, "") + '"'; }).join(",") + ")"; };
+      var del = ids.length ? getRows("/rest/v1/envss_deletions?select=id&id=in." + encodeURIComponent(inList(ids))) : Promise.resolve([]);
+      var evs = evIds.length ? getRows("/rest/v1/envss_events?select=" + encodeURIComponent("id,code:payload->>code,ref:payload->>podioReference") + "&id=in." + encodeURIComponent(inList(evIds))) : Promise.resolve([]);
+      return Promise.all([del.catch(function () { return []; }), evs.catch(function () { return []; })]).then(function (rr) {
+        var gone = {}; (rr[0] || []).forEach(function (d) { gone[d.id] = true; });
+        var ev = {}; (rr[1] || []).forEach(function (e) { ev[e.id] = e; });
+        out.usage = mine.filter(function (u) { return !gone[u.id] && String(u.voided) !== "true"; }).map(function (u) {
+          var e = ev[u.event_id] || {}; u.job = e.code || ""; u.jobref = e.ref || ""; return u;
+        }).sort(function (a, b) {
+          var ka = (a.shift_date || "") + " " + (a.start_at || ""), kb = (b.shift_date || "") + " " + (b.start_at || "");
+          return ka < kb ? 1 : ka > kb ? -1 : 0;   /* newest first */
+        });
+      });
+    }, function () { out.usageErr = true; }));
+    return Promise.all(jobs);
+  }
+  function timeAu(iso) { try { return new Date(iso).toLocaleTimeString("en-AU", { timeZone: "Australia/Perth", hour: "numeric", minute: "2-digit" }); } catch (e) { return ""; } }
+  function flowTxt(v) { var n = numOrNull(v); return n == null ? "\u2013" : String(v).trim(); }
+  var KIND_LABEL = { airborne_personal: "Personal", airborne_static: "Static", fibre_static: "Asbestos static", airborne_passive: "Passive" };
+  var STATUS_LABEL = { ended: "", prepped: "Prepped, not run yet", rejected: "Rejected", not_used: "Not used", fault: "Fault", running: "Running" };
+  function pumpHistHtml() {
+    var o = cur.office, scans = cur.officeScans, use = cur.usage, h;
+    var uses = use || [], checked = uses.filter(function (u) { return flowEval(u).kind === "ok" || flowEval(u).kind === "miss"; });
+    var misses = checked.filter(function (u) { return flowEval(u).kind === "miss"; });
+    var hint = (uses.length ? uses.length + (uses.length === 1 ? " use" : " uses") : "No uses") + (misses.length ? ' \u00b7 <span class="bad">' + misses.length + " flow miss" + (misses.length === 1 ? "" : "es") + "</span>" : "");
+    h = secOpen("pumphist", "Pump history: office scan & Field App flow", hint);
+    /* 1. office scan */
+    h += '<div class="sub" id="officescan"><b>Most recent scan at the office</b>';
+    if (scans === null) h += '<div class="hm">Scan log unavailable.</div>';
+    else if (o) h += row("When", esc(awst(o.scanned_at))) + row("Who", esc(whoOf(o))) + row("Action", esc(evLabel(o.event_type))) + row("Where", whereOf(o));
+    else {
+      h += '<div class="hm">No scan tagged in at the office' + (officeSite() ? ' (GPS within ' + (officeSite().radiusM != null ? officeSite().radiusM : (C.siteRadiusM || 75)) + ' m of ' + esc(officeSite().address || 'the office') + ')' : '') + ' recorded yet.</div>';
+      var l = cur.last || (scans && scans[0]) || null; if (l) h += '<div class="hm" style="margin-top:4px">Latest scan anywhere: ' + esc(awst(l.scanned_at)) + " by " + esc(whoOf(l)) + " \u00b7 " + whereOf(l) + "</div>";
+    }
+    h += "</div>";
+    /* 2. field app usage */
+    h += '<div class="sub" id="fielduse"><b>Field App usage and flow rates</b>';
+    if (cur.usageErr) h += '<div class="hm">Field App records could not be loaded.</div>';
+    else if (!uses.length) h += '<div class="hm">No Field App samples recorded against this pump.</div>';
+    else {
+      h += '<div class="hm" style="margin:4px 0 6px">' + checked.length + " run" + (checked.length === 1 ? "" : "s") + " with start and end flow" +
+        (checked.length ? ", " + misses.length + " outside tolerance" : "") + ". End flow is checked against the start (set) flow: \u00b110% for inhalable dust and welding fume, \u00b15% otherwise.</div>";
+      h += '<div class="tw"><table class="ft"><thead><tr><th>Date</th><th>Start<br>L/min</th><th>End<br>L/min</th><th>Change</th><th>Result</th></tr></thead><tbody>';
+      uses.forEach(function (u) {
+        var f = flowEval(u), res, cls = "";
+        if (f.kind === "ok") { res = "OK"; cls = "ok"; }
+        else if (f.kind === "miss") { res = "Flow miss (\u00b1" + f.tol + "%)"; cls = "miss"; }
+        else if (f.kind === "noend") res = "No end flow";
+        else if (f.kind === "nostart") res = "No start flow" + (f.pct != null ? " (end " + (f.pct > 0 ? "+" : "") + f.pct.toFixed(1) + "% vs method " + f.set + ")" : "");
+        else res = "\u2013";
+        var st = STATUS_LABEL[u.status] !== undefined ? STATUS_LABEL[u.status] : String(u.status || "").replace(/_/g, " ");
+        if (u.reject_code) st = (st ? st + " \u00b7 " : "") + String(u.reject_code).replace(/_/g, " ");
+        var meta = [KIND_LABEL[u.train_kind] || String(u.train_kind || "").replace(/_/g, " "), u.contaminant, u.head ? "head " + u.head : "", u.job ? "Job " + u.job : "", st,
+          u.end_flow_basis === "typed_equal" || u.end_flow_basis === "confirmed_equal" ? "end flow entered as same as start" : ""].filter(Boolean).join(" \u00b7 ");
+        var times = u.start_at ? timeAu(u.start_at) + (u.end_at ? "\u2013" + timeAu(u.end_at) : "") : "";
+        h += '<tr class="' + cls + '"><td>' + esc(u.shift_date ? dateAu(u.shift_date) : "") + (times ? '<div class="hm">' + esc(times) + "</div>" : "") + '</td><td>' + esc(flowTxt(u.start_flow)) + "</td><td>" + esc(flowTxt(u.end_flow)) + "</td><td>" +
+          (f.pct != null && f.kind !== "nostart" ? (f.pct > 0 ? "+" : "") + f.pct.toFixed(1) + "%" : "\u2013") + '</td><td>' + esc(res) + "</td></tr>" +
+          '<tr class="meta ' + cls + '"><td colspan="5">' + esc(meta) + (u.location && String(u.location).trim() ? " \u00b7 " + esc(String(u.location).trim()) : "") + "</td></tr>";
+      });
+      h += "</tbody></table></div>";
+    }
+    h += "</div>";
+    return h + "</div></details>";
   }
 
   /* ---------- automatic scan audit: one 'scan' row per user per asset per 5 minutes ---------- */
