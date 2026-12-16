@@ -280,6 +280,7 @@
     var t = urlTarget;
     if (!t && wantsStockTake()) return renderStockTake(msg);
     openSecs = {};   /* fresh page open: every section starts collapsed */
+    if (!t && wantsPumps()) return renderPumpOverview();
     if (!t) return renderStaffHome(msg);
     cur = { target: t, asset: null, pump: null, last: null, regMissing: false, offline: false, open: null, photos: {}, busy: false };
     APP.innerHTML = '<div class="card">Loading ' + esc(t.code) + "…</div>";
@@ -307,6 +308,7 @@
     else h += row("Serial / ID", esc(t.serial));
     if (p) h += row("Make / model", esc([p.make, p.model].filter(Boolean).join(" "))) + row("Calibration", esc(p.status)) + row("Cal due", p.calibration_due ? esc(dateAu(p.calibration_due)) + calBadge(p.calibration_due) : "") + row("Condition", esc(p.condition));
     h += "</div>";
+    h += '<div id="staleholder"></div>';   /* pump staleness flag (display only) */
     h += infoHtml();
     if (t.prefix === "PMP") h += '<div id="phist">' + pumpHistHtml() + "</div>";
     h += '<div id="seen">' + seenHtml() + "</div>";
@@ -315,6 +317,7 @@
     h += '<button class="sec" data-home="1">' + (stActive() ? "Back to stock take / next item" : "Scan another item") + "</button></div>";
     var q = lsGet(QUEUE_KEY, []); if (q.length) h += '<div class="msg m-info">' + q.length + " scan(s) waiting to sync.</div>";
     APP.innerHTML = h; paintGps(); bindMenu(); restoreOpen();
+    stalePaintAsset(t);
   }
   var GPS_WHY = { denied: "No location (location permission denied)", unavailable: "No location (GPS unavailable)", timeout: "No location (no GPS fix in time)", pending: "Location pending…" };
   function whoOf(e) { return e.scanned_by_name || e.scanned_by_email || "Unknown"; }
@@ -643,6 +646,7 @@
     var sta = stActive();
     h += '<div class="card" id="sthomecard"><b>Stock take</b>' + (sta ? '<div class="msg m-info">Stock take in progress: ' + esc(dateAu(sta.stock_date)) + " · " + esc(sta.location) + " · " + stItemsLocal(sta.id).length + ' counted</div>' : "") +
       '<button id="stopen" class="' + (sta ? "" : "sec") + '">' + (sta ? "Continue stock take" : "Stock take mode (start / review past stock takes)") + "</button></div>";
+    h += '<div class="card" id="povhomecard"><b>Sampling pumps</b><button id="povopen" class="sec">Pump overview (staleness flags)</button></div>';
     var q = lsGet(QUEUE_KEY, []); if (q.length) h += '<div class="msg m-info">' + q.length + " scan(s) waiting to sync.</div>";
     h += '<div class="gps" id="gps"></div>';
     APP.innerHTML = h; paintGps();
@@ -651,6 +655,7 @@
     document.getElementById("manual").onkeydown = function (e) { if (e.key === "Enter") doLookup(); };
     document.getElementById("scanbtn").onclick = startScanner;
     document.getElementById("stopen").onclick = function () { try { history.pushState(null, "", "/?stocktake=1"); } catch (e) {} renderStockTake(); };
+    if (document.getElementById("povopen")) document.getElementById("povopen").onclick = function () { try { history.pushState(null, "", "/?pumps=1"); } catch (e) {} renderPumpOverview(); };
   }
   var stream = null;
   function startScanner() {
@@ -878,10 +883,12 @@
     }
     document.getElementById("sthome").onclick = function () { stStopCam(); try { history.pushState(null, "", "/"); } catch (e) {} renderStaff(); };
     stLoadPast();
+    staleDecorateStockTake();
   }
   function stRefreshItems(sid) {
     var l = document.getElementById("stitemlist"), c = document.getElementById("stcount");
     if (l) l.innerHTML = stListHtml(stItemsLocal(sid), stPendingCodes(sid), sid);
+    staleDecorateStockTake();
     if (c) c.textContent = stItemsLocal(sid).length;
   }
   function stLoadPast() {
@@ -915,6 +922,7 @@
       h += '<button id="stcsv">Download CSV</button><button class="sec" id="stback">Back to stock take</button>';
       APP.innerHTML = h;
       document.getElementById("stback").onclick = function () { renderStockTake(); };
+      staleDecorateStockTake();
       document.getElementById("stcsv").onclick = function () {
         var lines = [["session_id", "stock_date", "location", "session_by", "asset_code", "scanned_at_utc", "scanned_at_awst", "scanned_by", "scanned_by_email", "gps_status", "lat", "lng", "gps_accuracy_m", "entered_via"].map(stCsv).join(",")];
         items.forEach(function (it) { lines.push([sid, r.stock_date, r.location, r.started_by_name || r.started_by_email, it.asset_code, it.scanned_at, awst(it.scanned_at), it.scanned_by_name || "", it.scanned_by_email || "", it.gps_status || "", it.lat == null ? "" : it.lat, it.lng == null ? "" : it.lng, it.gps_accuracy_m == null ? "" : it.gps_accuracy_m, it.via || ""].map(stCsv).join(",")); });
@@ -925,6 +933,210 @@
     }, function () { renderStockTake("Could not load that stock take.", "m-warn"); });
   }
   function wantsStockTake() { var q = new URLSearchParams(location.search); return q.get("stocktake") === "1" || /^stocktake\/?$/i.test(location.pathname.replace(/^\/+/, "")); }
+
+
+  /* ---------- PUMP STALENESS FLAG (16 Dec 2026) ----------
+     Display only: reads the pump register, the scan log, Field App pump usage (v_eq_pump_job_usage) and the thresholds in
+     equipment_settings. Never writes anything and never changes a status. Stock take rows are ignored.
+     Tier 1 = last activity was a Field App job use (pump not returned to base)  -> threshold pump_stale_job_days (default 7)
+     Tier 2 = last activity was a scan at the office or Burswood yard (75 m)     -> threshold pump_stale_base_days (default 14)
+     Days are AWST calendar days since the last activity; flagged when days > threshold. */
+  var STALE_DEFAULTS = { job: 7, base: 14 };
+  var STALE_SITES = [
+    { key: "burswood", label: "Burswood yard", lat: -31.958369972165, lng: 115.902229974001 },
+    { key: "office", label: "office", lat: -31.941999989535, lng: 115.841980015785 }
+  ];
+  var STALE_RADIUS_M = 75, STALE_CACHE_MS = 60000;
+  var staleCache = { at: 0, p: null };
+  function staleDistM(la1, ln1, la2, ln2) {
+    var R = 6371008.8, r = Math.PI / 180, dla = (la2 - la1) * r, dln = (ln2 - ln1) * r;
+    var h = Math.sin(dla / 2) * Math.sin(dla / 2) + Math.cos(la1 * r) * Math.cos(la2 * r) * Math.sin(dln / 2) * Math.sin(dln / 2);
+    return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+  }
+  /* Base site for a scan: EEB-39's siteOf() when that change is present (same config), else this module's own copy. */
+  function staleBaseSite(e) {
+    var la = Number(e.lat), ln = Number(e.lng);
+    if (e.lat == null || e.lng == null || !isFinite(la) || !isFinite(ln)) return null;
+    if (typeof siteOf === "function" && Array.isArray(C.knownSites)) {
+      var s = null; try { s = siteOf(e); } catch (x) { s = null; }
+      if (!s) return null;
+      return /burswood/i.test(String(s.name) + " " + String(s.address || "")) ? STALE_SITES[0] : /office|leederville|bermondsey/i.test(String(s.name) + " " + String(s.address || "")) ? STALE_SITES[1] : null;
+    }
+    var best = null, bd = Infinity;
+    STALE_SITES.forEach(function (s) { var d = staleDistM(la, ln, s.lat, s.lng); if (d <= STALE_RADIUS_M && d < bd) { best = s; bd = d; } });
+    return best;
+  }
+  function awstDayNum(iso) {
+    var d = new Date(iso); if (isNaN(d)) return null;
+    var s = d.toLocaleDateString("en-CA", { timeZone: "Australia/Perth" });
+    return Math.round(Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10)) / 864e5);
+  }
+  function staleDays(iso, now) { var a = awstDayNum(iso), b = awstDayNum(now || new Date().toISOString()); return a == null || b == null ? null : Math.max(0, b - a); }
+  function dayWord(n) { return n + " day" + (n === 1 ? "" : "s"); }
+  function staleDate(iso) { try { return new Date(iso).toLocaleDateString("en-AU", { timeZone: "Australia/Perth", day: "numeric", month: "short", year: "numeric" }); } catch (e) { return ""; } }
+  function normSerial(s) { return String(s == null ? "" : s).trim().toUpperCase(); }
+  function jobName(u) {
+    var j = u.job_reference || u.job_title || u.job_code || "";
+    var m = String(j).match(/^(\d{7})/); if (!m) return String(j).slice(0, 60); var rest = String(j).slice(8).split("-")[0].replace(/^\d{3}\s*/, "").trim(); return m[1] + (rest ? " " + rest : "");
+  }
+  function getAllRows(path) {
+    var out = [];
+    function page(off) {
+      return api(path + "&limit=1000&offset=" + off).then(function (r) {
+        if (!r.ok) { var e = new Error("HTTP " + r.status); e.status = r.status; throw e; }
+        return r.json();
+      }).then(function (rows) { out = out.concat(rows || []); return rows && rows.length === 1000 ? page(off + 1000) : out; });
+    }
+    return page(0);
+  }
+  function staleThresholds(rows) {
+    var t = { job: STALE_DEFAULTS.job, base: STALE_DEFAULTS.base, fromDb: false };
+    (rows || []).forEach(function (r) {
+      var v = parseInt(r.value, 10); if (!isFinite(v) || v < 0 || v > 3650) return;
+      if (r.key === "pump_stale_job_days") { t.job = v; t.fromDb = true; }
+      if (r.key === "pump_stale_base_days") { t.base = v; t.fromDb = true; }
+    });
+    return t;
+  }
+  /* Classify one pump. acts: [{at, kind: job|base|away|noloc, ...}] */
+  function staleClassify(pump, acts, th, now) {
+    acts = acts.filter(function (a) { return a.at && !isNaN(new Date(a.at)); }).sort(function (a, b) {
+      var d = new Date(b.at) - new Date(a.at); if (d) return d;
+      return (a.kind === "base" ? -1 : 1) - (b.kind === "base" ? -1 : 1);   /* same instant: a base scan means it is back */
+    });
+    var last = acts[0] || null, res = { code: pump.asset_code, serial: pump.serial, lifecycle: pump.lifecycle_status, label: pump.label_status, last: last, flagged: false };
+    if (!last) {
+      res.tier = "none"; res.days = null; res.flagged = true;
+      res.text = "No scan or Field App job history"; res.short = res.text;
+      return res;
+    }
+    res.days = staleDays(last.at, now);
+    if (last.kind === "base") {
+      res.tier = "base"; res.threshold = th.base; res.flagged = res.days > th.base;
+      res.text = "At " + last.site.label + ", not scanned in " + dayWord(res.days); res.short = res.text;
+    } else if (last.kind === "job") {
+      res.tier = "job"; res.threshold = th.job; res.flagged = res.days > th.job;
+      res.text = "Out on job, not returned in " + dayWord(res.days); res.short = res.text;
+    } else {
+      /* Neither a job use nor a base tag (scan elsewhere, or scan without GPS): location unknown, so use the shorter
+         Tier 1 threshold and say so rather than assume it is back at base. */
+      res.tier = "other"; res.threshold = th.job; res.flagged = res.days > th.job;
+      res.text = (last.kind === "away" ? "Last scanned away from base (no job recorded)" : "Last scan had no GPS location") + ", not scanned in " + dayWord(res.days);
+      res.short = res.text;
+    }
+    return res;
+  }
+  function staleLoad(force) {
+    if (!force && staleCache.p && Date.now() - staleCache.at < STALE_CACHE_MS) return staleCache.p;
+    var d = { pumps: [], scans: [], usage: [], settings: [], errors: [] };
+    staleCache.at = Date.now();
+    staleCache.p = Promise.all([
+      getAllRows("/rest/v1/equipment_assets?prefix=eq.PMP&select=asset_code,serial,item_name,lifecycle_status,label_status&order=asset_code.asc").then(function (r) { d.pumps = r; }, function (e) { d.errors.push("register"); }),
+      getAllRows("/rest/v1/equipment_scan_events?asset_prefix=eq.PMP&event_type=neq.stock_take&select=asset_code,serial,event_type,scanned_at,gps_status,lat,lng,job_number&order=scanned_at.desc").then(function (r) { d.scans = r; }, function (e) { d.errors.push("scans"); }),
+      getAllRows("/rest/v1/v_eq_pump_job_usage?select=pump_serial,used_at,job_reference,job_code,job_title,status&order=used_at.desc").then(function (r) { d.usage = r; }, function (e) { d.errors.push("usage"); }),
+      getRows("/rest/v1/equipment_settings?select=key,value&key=in.(pump_stale_job_days,pump_stale_base_days)").then(function (r) { d.settings = r; }, function (e) { d.settings = []; })
+    ]).then(function () {
+      var th = staleThresholds(d.settings), bySerial = {}, byCode = {}, now = new Date().toISOString();
+      d.pumps.forEach(function (p) { byCode[p.asset_code] = []; bySerial[normSerial(p.serial || p.asset_code.slice(10))] = byCode[p.asset_code]; });
+      d.scans.forEach(function (e) {
+        var l = byCode[e.asset_code]; if (!l) return;
+        var site = staleBaseSite(e), hasGps = e.lat != null && e.lng != null;
+        l.push({ at: e.scanned_at, kind: site ? "base" : e.job_number ? "job" : hasGps ? "away" : "noloc", site: site, scan: e, job: e.job_number || null });
+      });
+      d.usage.forEach(function (u) { var l = bySerial[normSerial(u.pump_serial)]; if (l && u.used_at) l.push({ at: u.used_at, kind: "job", usage: u, job: jobName(u) }); });
+      var map = {}, incomplete = d.errors.indexOf("usage") >= 0 || d.errors.indexOf("scans") >= 0;
+      d.pumps.forEach(function (p) {
+        var c = staleClassify(p, byCode[p.asset_code], th, now);
+        if (incomplete) { c.flagged = false; c.unknown = true; }   /* partial data could misclassify the tier */   /* a source failed to load: do not claim "no history" */
+        if (p.lifecycle_status && p.lifecycle_status !== "Active") c.flagged = false;   /* decommissioned / out of service pumps are not chased */
+        map[p.asset_code] = c;
+      });
+      return { map: map, thresholds: th, errors: d.errors, pumps: d.pumps };
+    });
+    staleCache.p.then(null, function () { staleCache.p = null; });
+    return staleCache.p;
+  }
+  function staleTierLabel(r) {
+    return r.tier === "job" ? "Tier 1 (last on a job)" : r.tier === "base" ? "Tier 2 (last at base)" : r.tier === "other" ? "Tier 1 threshold (location not confirmed)" : "No history";
+  }
+  function staleLastLine(r) {
+    if (!r.last) return "No Field App job use recorded, and no scan since the scan log went live on 15 Dec 2026.";
+    var l = r.last, s = "Last " + (l.usage ? "used on job" + (l.job ? " " + l.job : "") : l.kind === "base" ? "scanned at " + l.site.label : l.kind === "job" ? "scanned on job " + (l.job || "") : "scanned") +
+      ": " + awst(l.at);
+    return s;
+  }
+  function staleBadgeHtml(r) {
+    if (!r || !r.flagged) return "";
+    return ' <span class="badge ' + (r.tier === "none" ? "b-warn" : "b-bad") + ' stale-badge" title="' + esc(staleTierLabel(r)) + '">' + esc(r.short) + "</span>";
+  }
+  function staleBannerHtml(r, th) {
+    if (!r) return "";
+    if (!r.flagged) return "";
+    var cls = r.tier === "none" ? "m-warn" : "m-bad";
+    return '<div class="msg ' + cls + '" id="stalebanner" style="border-left:5px solid ' + (r.tier === "none" ? "#b26a00" : "#b3261e") + '"><b>' + esc(r.text) + "</b>" +
+      '<div class="hm" style="margin-top:4px">' + esc(staleTierLabel(r)) + (r.threshold != null ? " · flag after " + r.threshold + " days" : "") + "</div>" +
+      '<div class="hm">' + esc(staleLastLine(r)) + "</div></div>";
+  }
+  function stalePaintAsset(t) {
+    if (!t || t.prefix !== "PMP") return;
+    staleLoad().then(function (s) {
+      if (!cur.target || cur.target.code !== t.code) return;
+      var holder = document.getElementById("staleholder"); if (!holder) return;
+      holder.innerHTML = s.map[t.code] && s.map[t.code].unknown ? "" : staleBannerHtml(s.map[t.code], s.thresholds);
+    }, function () {});
+  }
+  /* Stock take lists: add the flag beside counted pumps (called after the list is drawn). */
+  /* Stock take lists: add the flag beside counted pumps (called after the list is drawn). Display only. */
+  function staleDecorateStockTake() {
+    var lists = Array.prototype.filter.call(document.querySelectorAll("#stitemlist, #stsessitems"), function (l) { return l.querySelector("li"); });
+    if (!lists.length) return;
+    staleLoad().then(function (s) {
+      lists.forEach(function (list) {
+        if (!list.isConnected) return;
+        list.querySelectorAll("li").forEach(function (li) {
+          if (li.querySelector(".stale-badge")) return;
+          var b = li.querySelector("b"), code = b ? b.textContent.trim().toUpperCase() : "";
+          var r = code && s.map[code]; if (!r || !r.flagged) return;
+          b.insertAdjacentHTML("afterend", staleBadgeHtml(r));
+        });
+      });
+    }, function () {});
+  }
+  function wantsPumps() { var q = new URLSearchParams(location.search); return q.get("pumps") === "1" || /^pumps\/?$/i.test(location.pathname.replace(/^\/+/, "")); }
+  function renderPumpOverview() {
+    stopScanner();
+    var s = getSession(); WHO.innerHTML = esc(s.user.name || s.user.email) + ' · <a href="#" id="so" style="color:#fff">sign out</a>';
+    document.getElementById("so").onclick = function (e) { e.preventDefault(); signOut(); };
+    APP.innerHTML = '<div class="card">Loading pump overview…</div>';
+    staleLoad(true).then(function (d) {
+      var rows = d.pumps.map(function (p) { return { p: p, r: d.map[p.asset_code] }; });
+      var active = rows.filter(function (x) { return x.p.lifecycle_status === "Active"; }), other = rows.filter(function (x) { return x.p.lifecycle_status !== "Active"; });
+      function rank(x) { var r = x.r; return !r.flagged ? 3 : r.tier === "job" || r.tier === "other" ? 0 : r.tier === "none" ? 2 : 1; }
+      function sortRows(a) { return a.slice().sort(function (x, y) { var d = rank(x) - rank(y); if (d) return d; d = (y.r.days || 0) - (x.r.days || 0); return d || x.p.asset_code.localeCompare(y.p.asset_code); }); }
+      function table(list) {
+        if (!list.length) return '<div class="hm">None.</div>';
+        var h = '<ol class="hist">';
+        sortRows(list).forEach(function (x) {
+          var r = x.r;
+          h += '<li><div><a href="/' + esc(x.p.asset_code) + '"><b>' + esc(x.p.asset_code) + "</b></a>" + (r.flagged ? staleBadgeHtml(r) : ' <span class="badge b-ok">OK</span>') +
+            (x.p.label_status === "Yes" ? "" : ' <span class="badge">not labelled</span>') + "</div>" +
+            '<div class="hm">' + esc(r.last ? staleLastLine(r) + (r.flagged ? "" : " · " + dayWord(r.days) + " ago") : staleLastLine(r)) + "</div></li>";
+        });
+        return h + "</ol>";
+      }
+      var nf = active.filter(function (x) { return x.r.flagged; }).length;
+      var h = '<div class="card" id="pumpoverview"><b>Sampling pumps overview</b>' +
+        '<div class="hm" style="margin:4px 0">Tier 1: last on a job (Field App), flag after ' + d.thresholds.job + ' days. Tier 2: last scanned at the office or Burswood yard, flag after ' + d.thresholds.base + " days." +
+        (d.thresholds.fromDb ? "" : " (defaults: settings table not readable)") + "</div>" +
+        '<div class="msg ' + (nf ? "m-bad" : "m-ok") + '">' + nf + " of " + active.length + " active pumps flagged.</div>" +
+        (d.errors.length ? '<div class="msg m-warn">Some data could not be loaded (' + esc(d.errors.join(", ")) + "); flags may be incomplete.</div>" : "") +
+        table(active) + "</div>";
+      if (other.length) h += '<div class="card" id="pumpoverview-other"><b>Not active (' + other.length + ")</b>" + table(other) + "</div>";
+      h += '<button class="sec" id="povhome">Equipment lookup</button>';
+      APP.innerHTML = h;
+      document.getElementById("povhome").onclick = function () { try { history.pushState(null, "", "/"); } catch (e) {} renderStaff(); };
+    }, function (e) { APP.innerHTML = '<div class="msg m-warn">Could not load the pump overview.</div><button class="sec" onclick="location.href=\'/\'">Equipment lookup</button>'; });
+  }
 
   /* ---------- boot ---------- */
   function boot(authNote) {
